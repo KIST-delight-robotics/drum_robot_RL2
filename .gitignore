@@ -16,3 +16,5 @@ outputs/
 MIDIs/
 # TABLE.bin: 150 MB, GitHub 파일 제한(100 MB) 초과 (어느 위치든 무시)
 TABLE.bin
+table_collision*
+table_sim*

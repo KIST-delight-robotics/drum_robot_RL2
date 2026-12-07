@@ -181,12 +181,16 @@ class DrumRobotEnv(DirectRLEnv):
         # 보상 (허리·어깨 정렬, reward.py): 허리 목표의 거리 조건에 어깨 높이가 필요 (허리·yaw 회전과 무관한 상수)
         shoulder_z = (self.robot.data.body_pos_w[0, self.shoulder_body_ids, 2] - self.scene.env_origins[0, 2]).mean().item()
         print(f"[DrumRobotEnv] 어깨 높이 z_S = {shoulder_z:.3f} m (env 좌표)")
+        hp = self.robot_initializer.cfg.hit_points
+        wrist_hit = torch.tensor([[math.radians(hp[n][3]), math.radians(hp[n][1])] for n in self.instruments.all],
+                                 device=self.device)                                 # (M, 2) 드럼별 실기 타격 손목 각도 [rad] [왼손, 오른손] (json, 드럼 인덱스 순서)
         self.reward_computer = RewardComputer(
             device=self.device,
             cfg=RewardCfg(),
             env=env_specs,
             joint_names=ctrl_joint_names,
             shoulder_z=shoulder_z,
+            wrist_hit=wrist_hit,
         )
 
         # 손 배정 (스티킹 플래너): 손별 다음 음표 -> 가상 타격의 담당 손, 정렬 보상, 관측
@@ -244,7 +248,14 @@ class DrumRobotEnv(DirectRLEnv):
         self.drums = RigidObjectCollection(self.cfg.drums_cfg)     # 드럼 헤드 강체 (고정)
         self.contact_L = ContactSensor(self.cfg.contact_L_cfg)     # 왼쪽 스틱 접촉 센서
         self.contact_R = ContactSensor(self.cfg.contact_R_cfg)     # 오른쪽 스틱 접촉 센서
-        self.self_contacts = [ContactSensor(c) for c in (self.cfg.self_contact_upper_cfg, self.cfg.self_contact_fore_cfg, self.cfg.self_contact_wrist_cfg)]   # 자기 충돌 센서 [왼 상완, 왼 전완, 왼 손목] (오른팔 링크 3개만 받음)
+        # self.self_contacts = [ContactSensor(c) for c in (self.cfg.self_contact_upper_cfg, self.cfg.self_contact_fore_cfg, self.cfg.self_contact_wrist_cfg)]   # 자기 충돌 센서 [왼 상완, 왼 전완, 왼 손목] (오른팔 링크 3개만 받음)
+        root = "/World/envs/env_.*/Robot/drumrobot_RL_urdf"
+        arm, body = self.cfg.self_contact_arm, self.cfg.self_contact_body
+        filt = [[b for b in body + arm if b != a] for a in arm]                     # 센서마다 받는 상대 부위 11개 (force_matrix 열 순서)
+        self.self_contacts = [ContactSensor(self.cfg.self_contact_cfg.replace(prim_path=f"{root}/{a}", filter_prim_paths_expr=[f"{root}/{b}" for b in f]))
+                              for a, f in zip(arm, filt)]                           # 자기 충돌 센서: 팔 부위 8개
+        self.self_kind = torch.tensor([[1 if b in body else (2 if b.split("_")[0] == a.split("_")[0] else 0) for b in f] for a, f in zip(arm, filt)],
+                                      device=self.device)                          # (8, 11) 충돌 종류 0 왼팔–오른팔, 1 팔–몸통, 2 같은 팔
         spawn_ground_plane(prim_path="/World/ground", cfg=GroundPlaneCfg()) # add ground plane
         self.scene.articulations["robot"] = self.robot  # add articulation to scene
         self.scene.rigid_object_collections["drums"] = self.drums
@@ -452,9 +463,13 @@ class DrumRobotEnv(DirectRLEnv):
         )
 
         # 자기 충돌: [왼 상완, 왼 전완, 왼 손목] x [오른 상완, 오른 전완, 오른 손목], 이번 정책 스텝의 물리 스텝 중 한 번이라도 닿으면 True
-        self_contact = torch.stack(
+        # self_contact = torch.stack(
+        #     [(s.data.force_matrix_w_history.norm(dim=-1) > 1e-3).any(dim=1)[:, 0] for s in self.self_contacts], dim=1
+        # )   # (N, 3, 3)
+        self_pair = torch.stack(
             [(s.data.force_matrix_w_history.norm(dim=-1) > 1e-3).any(dim=1)[:, 0] for s in self.self_contacts], dim=1
-        )   # (N, 3, 3)
+        )   # (N, 8, 11) 팔 부위 8개 x 상대 부위 11개, 이번 정책 스텝의 물리 스텝 중 한 번이라도 닿으면 True
+        self_contact = torch.stack([(self_pair & (self.self_kind == k)).flatten(1).any(dim=1) for k in range(3)], dim=1)   # (N, 3) [왼팔–오른팔, 팔–몸통, 같은 팔]
 
         # 손 배정: 이번 스텝 (가상) 타격까지 반영한 뒤 플래너 실행 -> 손별 다음 음표, 목표별 담당 손
         next_hits = self.rds.get_next_hits(self.steps)
@@ -485,6 +500,8 @@ class DrumRobotEnv(DirectRLEnv):
             self_contact=self_contact,
             tip_pos=tip_pos,
             arm_matched=arm_matched,
+            wrist_pos=self.robot.data.body_pos_w[:, self.wrist_body_ids] - self.scene.env_origins[:, None],   # (N, 2, 3) 손목 링크 원점 (env 좌표, 스틱 선분 시작)
+            tip_vel=self._get_tip_velocity(),                                                                # (N, 2, 3) 스틱 끝 속도 (밴드 면제 판단)
             waist_q=self._real_feedback_pos(joint_pos)[:, self.waist_ctrl_id],   # 양자화된 허리 q0 (어깨 yaw 끝점 θk* 계산용, 실기 측정값과 같은 엔코더 칸)
         )
 

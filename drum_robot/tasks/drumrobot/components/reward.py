@@ -44,6 +44,7 @@ class AlignmentRewardCfg:
     k_time: float = 0.0             # 시간 가중 exp(-k_time × t)
     waist_step_deg: float = 0.5     # 허리 샘플링 간격 [deg]
     reach_ratio: float = 0.85      # 거리 문턱 d_th = reach_ratio × 팔 최대 길이 (상완 + 하완 + 스틱)
+    # arrive_ratio: float = 0.9       # 기준 궤적 (허리 θ0_d, 어깨 yaw θk_d) 이동 시간 D = arrive_ratio × 다음 음표까지 남은 시간 (1.0 = 치는 순간 도착, 작을수록 일찍 도착)
 
 class AlignmentReward:
     def __init__(
@@ -171,6 +172,7 @@ class AlignmentReward:
         t_move = torch.where(moved.any(dim=-1), arm_t.masked_fill(~moved, 1.0).amin(dim=-1), t)       # 바뀐 손의 다음 음표 (없으면 t)
         # self.waist_D = torch.where(changed, (t * self.horizon_s).clamp(min=self.step_dt), self.waist_D)
         self.waist_D = torch.where(changed, (t_move * self.horizon_s).clamp(min=self.step_dt), self.waist_D)
+        # self.waist_D = torch.where(changed, (self.cfg.arrive_ratio * t_move * self.horizon_s).clamp(min=self.step_dt), self.waist_D)   # 남은 시간의 arrive_ratio 지점에 도착
         self.ref_from = torch.where(changed, self.ref_waist, self.ref_from)
         tau = (self.waist_s / self.waist_D).clamp(0.0, 1.0)                       # τ = clip((t − t_k) / T_k, 0, 1)
         self.ref_waist = self.ref_from + (self.target_waist - self.ref_from) * tau ** 3 * (10 - 15 * tau + 6 * tau ** 2)   # s(τ)
@@ -192,6 +194,7 @@ class AlignmentReward:
         t_yaw = arm_t[:, [1, 0]].masked_fill(~arm_valid[:, [1, 0]], 1.0)            # (N, 2) 그 손 다음 음표까지 남은 시간 (없으면 1) [오른, 왼]
         self.yaw_s = torch.where(moved_yaw, torch.zeros_like(self.yaw_s), self.yaw_s + self.step_dt)
         self.yaw_D = torch.where(moved_yaw, (t_yaw * self.horizon_s).clamp(min=self.step_dt), self.yaw_D)
+        # self.yaw_D = torch.where(moved_yaw, (self.cfg.arrive_ratio * t_yaw * self.horizon_s).clamp(min=self.step_dt), self.yaw_D)   # 남은 시간의 arrive_ratio 지점에 도착
         self.ref_yaw_from = torch.where(moved_yaw, self.ref_yaw, self.ref_yaw_from)
         tau_yaw = (self.yaw_s / self.yaw_D).clamp(0.0, 1.0)
         self.ref_yaw = self.ref_yaw_from + self._wrap(yaw_end - self.ref_yaw_from) * tau_yaw ** 3 * (10 - 15 * tau_yaw + 6 * tau_yaw ** 2)   # θk_d
@@ -279,6 +282,28 @@ class AlignmentReward:
         return torch.remainder(a + math.pi / 2, 2 * math.pi) - math.pi / 2
 
 
+def _segment_distance(p1: torch.Tensor, q1: torch.Tensor, p2: torch.Tensor, q2: torch.Tensor) -> torch.Tensor:
+    # 두 선분 p1 -> q1, p2 -> q2 사이 최소 거리 (N,) [m] (옛 보상 f03b27b _self_collision_penalty 와 같은 계산, 거리만)
+    d1 = q1 - p1  # (N, 3)
+    d2 = q2 - p2  # (N, 3)
+    r = p1 - p2   # (N, 3)
+    a = (d1 * d1).sum(-1)
+    e = (d2 * d2).sum(-1)
+    b = (d1 * d2).sum(-1)
+    c = (d1 * r).sum(-1)
+    f = (d2 * r).sum(-1)
+    eps = 1e-8
+    s0 = torch.clamp((b * f - c * e) / (a * e - b * b + eps), 0.0, 1.0)
+    t0 = (b * s0 + f) / (e + eps)
+    # t0 가 [0,1] 밖으로 나간 경우 각 끝점에 대해 s 재계산
+    s_at_t0 = torch.clamp(-c / (a + eps), 0.0, 1.0)
+    s_at_t1 = torch.clamp((b - c) / (a + eps), 0.0, 1.0)
+    s = torch.where(t0 < 0.0, s_at_t0, torch.where(t0 > 1.0, s_at_t1, s0))
+    t = torch.clamp(t0, 0.0, 1.0)
+    diff = (p1 + s.unsqueeze(-1) * d1) - (p2 + t.unsqueeze(-1) * d2)
+    return torch.sqrt((diff * diff).sum(-1) + eps)
+
+
 # ============================================================
 # 전체 보상 (정렬)
 # ============================================================
@@ -287,23 +312,35 @@ class RewardCfg:
     w_align: float = 3.0                    # 정렬 보상 전체 배율
     align: AlignmentRewardCfg = field(default_factory=AlignmentRewardCfg)
     w_act_rate: float = 0.5                 # 행동 변화(가속) 비용
+    w_act_rate_wrist: float = 0.1           # 손목 행동 변화(가속) 비용 (손목만 따로, 나머지 관절은 w_act_rate)
     w_vel: float = 0.03                     # 허리 속도 비용
     w_vel_yaw: float = 0.015                # 어깨 yaw 속도 비용 
     w_hit: float = 5.0                      # 타격 성공 보상: 음표를 매칭 범위 안에서 담당 손이 위에서 쳤을 때 한 번 (× 시간 오차 점수)
     hit_sigma_s: float = 0.075              # 타격 성공 시간 허용폭 σ_t [s]: 오차 60 ms면 0.53, 100 ms면 0.17, 150 ms(매칭 범위 끝)면 0.02
     w_miss: float = 2.0                     # 놓침 패널티: 뒤쪽 매칭 범위가 끝날 때까지 못 친 음표마다 한 번
     w_wrong: float = 1.5                    # 잘못 침 패털티: 범위 밖·두 번 치기·다른 손 타격 + 밑면·옆면 접촉, 사건마다 한 번
-    w_self: float = 2.5                     # 자기 충돌 패널티: 왼팔–오른팔 (상완·전완·손목/스틱) 어느 조합이든 닿아 있는 스텝마다
+    w_self: float = 2.5                     # 자기 충돌 패널티: 왼팔–오른팔 (상완·전완·손목/스틱) 어느 조합이든 닿아 있는 스텩마다
     w_press: float = 0.05                   # 얹어 두기 패널티: 연속 접촉이 press_grace_s 를 넘으면 스텝마다 (손·드럼별, 그 스텝 중 넘은 비율만큼)
     w_proximity: float = 1.5                # 근접 패널티: 손별 다음 음표 드럼 조준점까지 거리² × exp(-k × 남은 시간), 스텝마다
-    w_progress: float = 4.0                 # 진척 보상 (옛 보상 f03b27b): 이번 스텝에 조준점까지 거리²가 줄어든 만큼 (멀어지면 벌)
+    w_progress: float = 4.0                 # 진척 보상 : 이번 스텝에 조준점까지 거리²가 줄어든 만큼 (멀어지면 벌)
     k_time_to_hit: float = 3.0              # 근접 패널티 시간 감쇠: 남은 시간(0~1, 미리보기 범위로 정규화)이 짧을수록 커짐
     aim_offset: float = 0.04                # [m] 조준점 = 드럼 윗면 중심에서 x로 자기 어깨 쪽 (왼손 -x, 오른손 +x)
-    w_impact_vel: float = 2.0               # 세게 치기 보상 (옛 보상 f03b27b): 맞힌 타격의 내려치는 속도 / impact_vel_max, 음표마다 한 번 (상한 없음)
+    w_impact_vel: float = 2.0               # 세게 치기 보상 : 맞힌 타격의 내려치는 속도 / impact_vel_max, 음표마다 한 번 (상한 없음)
     impact_vel_max: float = 1.0             # [m/s] 세게 치기 정규화 기준
     w_wrist_vel: float = 0.75               # 손목 쓰기 보상: 맞힌 타격의 접촉 직전 손목 각속도 [rad/s] (내려치는 방향 +, 위로 젖히면 -), 음표마다 한 번
     w_wrist_drop: float = 5.0               # 손목 내려치기 보상: 맞힌 타격의 내려친 폭 Δθ 가 실기 목표 폭 Δθ* 에 가까울수록 (삼각형 점수 0~1), 음표마다 한 번
     wrist_stay_deg: float = 20.0            # [deg] 실기 손목 대기 각도 (목표 폭 Δθ* = 대기 + L(T), 닿는 각도 0° 가정)
+    # 스틱 거리 패널티: d = 두 스틱 선분 (손목 링크 원점 -> 스틱 끝) 사이 거리, 성공률 램프가 켜진 만큼만 (0 ~ 최대)
+    stick_contact_threshold: float = 0.025  # [m] 접촉항: d 가 이보다 가까우면 스텝마다 -w × (threshold - d), 타격 중에도 켜짐
+    w_stick_contact_max: float = 40.0       # 접촉항 최대 가중치 (램프 1일 때)
+    stick_gap_range: float = 0.08           # [m] 접근 밴드: d 가 이보다 가까우면 스텝마다 -w × (range - d), 타격 하강 중이면 면제
+    w_stick_gap_max: float = 30.0           # 접근 밴드 최대 가중치 (램프 1일 때)
+    gap_exempt_radius: float = 0.08         # [m] 밴드 면제: 어느 손이든 팁이 드럼 윗면 중심에서 xy 로 이 반경 안이고
+    gap_exempt_vz: float = 1.0              # [m/s] 이 속도 이상으로 내려가는 중이면 그 스텝은 밴드 면제
+    stick_ramp_start: float = 0.70          # 램프 시작 성공률 (EMA): 이보다 낮으면 스틱 거리 패널티 0
+    stick_ramp_full: float = 0.75           # 램프 끝 성공률 (EMA): 이 이상이면 최대 가중치. 한 번 오른 램프는 내려가지 않음
+    stick_ramp_ema_beta: float = 0.9        # 성공률 EMA 평활 (stick_ramp_interval 마다 갱신, 시정수 약 10번 = 1000 스텝)
+    stick_ramp_interval: int = 100          # [스텝] 램프 갱신 주기: 이 동안 전체 env 맞힌 음표 / (맞힘 + 놓침)
 
 
 
@@ -315,16 +352,26 @@ class RewardComputer:
             env: EnvRuntimeSpec,
             joint_names: list,
             shoulder_z: float,
+            wrist_hit: torch.Tensor,
     ):
         self.cfg = cfg
         self.alignment = AlignmentReward(device, cfg.align, env, joint_names, shoulder_z)
+        self.wrist_hit = wrist_hit                                                             # (M, 2) 드럼별 실기 타격 손목 각도 [rad] [왼손, 오른손] (json, 손목 대기 패널티용)
+        self.arm_cols = torch.tensor([[0, 1]], device=device)                                  # (1, 2) wrist_hit 열 [왼손, 오른손]
+        self.j_wrist = [joint_names.index("left_wrist"), joint_names.index("right_wrist")]    # 손목 [왼, 오른] (손목 대기 패널티용)
         self.prev_a = torch.zeros((env.num_envs, len(joint_names)), device=device)  # 직전 스텝 행동 (행동 변화 비용용)
+        self.act_rate_w = torch.tensor([cfg.w_act_rate_wrist if "wrist" in n else cfg.w_act_rate for n in joint_names], device=device)   # (9,) 관절별 행동 변화 비용 가중치 (손목만 w_act_rate_wrist)
         self.j_waist = joint_names.index("waist_joint")                              # 허리 관절 인덱스 (허리 속도 비용용)
         self.j_yaw = [joint_names.index("right_shoulder_1"), joint_names.index("left_shoulder_1")]   # 어깨 yaw [오른, 왼] (yaw 속도 비용용)
         self.env_arange = torch.arange(env.num_envs, device=device)
         self.prev_tip = torch.zeros((env.num_envs, 2, 3), device=device)                       # 직전 스텝 팁 위치 [왼손, 오른손] (진척 보상용)
         self.has_prev_tip = torch.zeros(env.num_envs, dtype=torch.bool, device=device)         # 리셋 직후 첫 스텝은 직전 위치 없음 -> 진척 0
         self.aim_sign = torch.tensor([-1.0, 1.0], device=device).view(1, 2)                    # 조준 오프셋 x 방향 [왼손 -x, 오른손 +x]
+        self.stick_ramp = 0.0                                                                  # 스틱 거리 패널티 램프 (0~1, 한 번 오르면 유지)
+        self.success_ema = 0.0                                                                 # 램프용 성공률 EMA
+        self.ramp_n_matched = torch.zeros((), device=device)                                   # 램프 갱신 주기 동안 맞힌 음표 수 (전체 env)
+        self.ramp_n_notes = torch.zeros((), device=device)                                     # 같은 동안 맞힘 + 놓침
+        self.ramp_count = 0                                                                    # compute 호출 수 (갱신 주기 판단)
 
     def reset(self, env_ids: torch.Tensor, drum_pos: torch.Tensor, init_drum: torch.Tensor):
         self.alignment.reset(env_ids=env_ids, drum_pos=drum_pos, init_drum=init_drum)
@@ -345,6 +392,8 @@ class RewardComputer:
             self_contact: torch.Tensor,
             tip_pos: torch.Tensor,
             arm_matched: torch.Tensor,
+            wrist_pos: torch.Tensor,
+            tip_vel: torch.Tensor,
             waist_q: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict]:
         # hit_per_arm: (N, 2, M) 이번 스텝 타격 (가상 타격) -> 손별 직전 드럼 갱신용
@@ -359,6 +408,8 @@ class RewardComputer:
         # self_contact: (N, 3, 3) 자기 충돌 [왼 상완, 왼 전완, 왼 손목] x [오른 상완, 오른 전완, 오른 손목], 이번 스텝 닿았으면 True
         # tip_pos:     (N, 2, 3) 스틱 끝 위치 [왼손, 오른손] (env 좌표, 근접·진척 보상용)
         # arm_matched: (N, 2) 손별 다음 음표를 이미 맞힘 (일찍 맞힌 뒤 음표 시각까지 근접·진척 끔)
+        # wrist_pos:   (N, 2, 3) 손목 링크 원점 [왼손, 오른손] (env 좌표, 스틱 선분 시작, 스틱 거리 패널티용)
+        # tip_vel:     (N, 2, 3) 스틱 끝 속도 [왼손, 오른손] [m/s] (접근 밴드 타격 하강 면제 판단용)
         # waist_q:     (N,) 양자화된 허리 q0 (어깨 yaw 끝점 θk* 계산용, None = joint_pos 의 q0)
         align, align_log = self.alignment.compute(
             joint_pos=joint_pos,
@@ -372,7 +423,8 @@ class RewardComputer:
         r_align = self.cfg.w_align * align
 
         # 행동 변화 비용 (모든 관절): 행동 = 목표 속도라서 스텝 사이 변화 = 가속 -> 갑자기 출발·정지하면 비쌈
-        r_act_rate = -self.cfg.w_act_rate * ((actions - self.prev_a) ** 2).sum(dim=-1)
+        # r_act_rate = -self.cfg.w_act_rate * ((actions - self.prev_a) ** 2).sum(dim=-1)
+        r_act_rate = -(self.act_rate_w * (actions - self.prev_a) ** 2).sum(dim=-1)
         self.prev_a = actions.clone()
 
         r_vel = -self.cfg.w_vel * (joint_vel[:, self.j_waist] - self.alignment.ref_vel).abs()
@@ -392,6 +444,7 @@ class RewardComputer:
         d2_now = ((tip_pos - aim) ** 2).sum(dim=-1)                                        # (N, 2) 지금 팁 -> 조준점 거리²
         d2_prev = ((self.prev_tip - aim) ** 2).sum(dim=-1)                                 # (N, 2) 직전 팁 -> 지금 조준점 (목표가 바뀌어도 튀지 않게)
         r_proximity = -self.cfg.w_proximity * (torch.exp(-self.cfg.k_time_to_hit * arm_t) * d2_now * on).sum(dim=-1)
+        # r_proximity = -self.cfg.w_proximity * (torch.exp(-self.cfg.k_time_to_hit * arm_t) * d2_now_xy * on).sum(dim=-1)
         r_progress = self.cfg.w_progress * ((d2_prev - d2_now) * on).sum(dim=-1) * self.has_prev_tip.float()
         self.prev_tip = tip_pos.clone()
         self.has_prev_tip[:] = True
@@ -403,17 +456,38 @@ class RewardComputer:
         # r_wrist = self.cfg.w_wrist_vel * (hit.matched.float() * hit.matched_wrist_vel).sum(dim=-1)
 
         # 손목 내려치기 (실기 state_motion_generator.cpp): 목표 폭 Δθ* = 대기 20° + L(T), L(T) = 10° + 40°×T (T < 0.5 s), 30° (T >= 0.5 s)
-        #   Δθ = 손목 각도(접촉 T_down 전) - 손목 각도(접촉 직전), T_down = min(0.5T, 0.25 s) (HitDetector)
-        #   점수 = 목표에서 1, 0° 나 2배에서 0, 그 사이 직선 (드럼별 합)
         T_note = hit.matched_T
         drop_target = torch.deg2rad(self.cfg.wrist_stay_deg + torch.where(T_note < 0.5, 10.0 + 40.0 * T_note, torch.full_like(T_note, 30.0)))   # (N, M) Δθ* [rad]
         drop_score = (1.0 - (hit.matched_wrist_drop - drop_target).abs() / drop_target).clamp(0.0, 1.0)                                        # (N, M)
         r_wrist_drop = self.cfg.w_wrist_drop * (hit.matched.float() * drop_score).sum(dim=-1)
+
         any_self = self_contact.flatten(1).any(dim=1)                                      # (N,) 왼팔–오른팔 어느 조합이든 닿음
         r_self = -self.cfg.w_self * any_self.float()                                       # 자기 충돌 (닿아 있으면 스텝마다)
-        # reward = r_align + r_act_rate + r_vel + r_vel_yaw + r_hit + r_miss + r_wrong + r_press + r_self + r_proximity + r_progress + r_impact
-        # reward = r_align + r_act_rate + r_vel + r_vel_yaw + r_hit + r_miss + r_wrong + r_press + r_self + r_proximity + r_progress + r_impact + r_wrist
-        reward = r_align + r_act_rate + r_vel + r_vel_yaw + r_hit + r_miss + r_wrong + r_press + r_self + r_proximity + r_progress + r_impact + r_wrist_drop
+
+        # 스틱 거리 패널티 (옛 보상 f03b27b): 램프 = 성공률 EMA 가 stick_ramp_start -> stick_ramp_full 을 지나며 0 -> 1 (한 번 오르면 유지)
+        self.ramp_n_matched += hit.matched.sum()
+        self.ramp_n_notes += hit.matched.sum() + hit.missed.sum()
+        self.ramp_count += 1
+        if self.ramp_count % self.cfg.stick_ramp_interval == 0:
+            succ = (self.ramp_n_matched / self.ramp_n_notes.clamp(min=1.0)).item()
+            beta = self.cfg.stick_ramp_ema_beta
+            self.success_ema = beta * self.success_ema + (1.0 - beta) * succ
+            ramp = (self.success_ema - self.cfg.stick_ramp_start) / max(self.cfg.stick_ramp_full - self.cfg.stick_ramp_start, 1e-6)
+            self.stick_ramp = max(self.stick_ramp, min(max(ramp, 0.0), 1.0))
+            self.ramp_n_matched.zero_()
+            self.ramp_n_notes.zero_()
+        stick_dist = _segment_distance(wrist_pos[:, 0], tip_pos[:, 0], wrist_pos[:, 1], tip_pos[:, 1])   # (N,) 두 스틱 선분 사이 거리 [m]
+        # 접촉항: 접촉 임계 안이면 상시 (타격 중에도)
+        r_stick_contact = -self.cfg.w_stick_contact_max * self.stick_ramp * (self.cfg.stick_contact_threshold - stick_dist).clamp(min=0.0)
+        # 접근 밴드: 어느 손이든 드럼 근처에서 일정 속도 이상 하강 중 (strike_phase) 이면 그 스텝은 면제
+        d2_td = ((tip_pos[:, :, None, 0:2] - drum_pos[:, None, :, 0:2]) ** 2).sum(dim=-1)                 # (N, 2, M) 팁 -> 드럼 윗면 중심 xy 거리²
+        near_drum = d2_td.min(dim=-1).values < self.cfg.gap_exempt_radius ** 2                            # (N, 2)
+        descending = tip_vel[:, :, 2] < -self.cfg.gap_exempt_vz                                           # (N, 2)
+        strike_phase = (near_drum & descending).any(dim=1)                                                # (N,)
+        r_stick_gap = -self.cfg.w_stick_gap_max * self.stick_ramp * (self.cfg.stick_gap_range - stick_dist).clamp(min=0.0) * (1.0 - strike_phase.float())
+
+        # reward = r_align + r_act_rate + r_vel + r_vel_yaw + r_hit + r_miss + r_wrong + r_press + r_self + r_proximity + r_progress + r_impact + r_wrist_drop + r_stick_contact + r_stick_gap
+        reward = r_align + r_act_rate + r_vel + r_vel_yaw + r_hit + r_miss + r_wrong + r_press + r_self + r_proximity + r_progress + r_impact + r_wrist_drop + r_stick_contact + r_stick_gap
         log_terms = {
             "rew_total": reward,
             "rew_align": r_align,
@@ -436,8 +510,17 @@ class RewardComputer:
             "n_press": (hit.press > 0).float().sum(dim=(1, 2)), # 이번 스텝 대고 있는 (손, 드럼) 수
             "rew_self": r_self,
             "n_self": any_self.float(),                          # 이번 스텝 자기 충돌 (0/1)
-            **{f"self_{a}_{b}": self_contact[:, i, j].float()   # 조합별 자기 충돌 [왼 링크]_[오른 링크]
-               for i, a in enumerate(("upper", "fore", "wrist")) for j, b in enumerate(("upper", "fore", "wrist"))},
+            "rew_stick_contact": r_stick_contact,
+            "rew_stick_gap": r_stick_gap,
+            "n_stick_contact": (stick_dist < self.cfg.stick_contact_threshold).float(),   # 이번 스텝 두 스틱이 접촉 임계 안 (0/1)
+            "n_stick_band": (stick_dist < self.cfg.stick_gap_range).float(),              # 이번 스텝 두 스틱이 밴드 안 (0/1)
+            "strike_phase": strike_phase.float(),                # 이번 스텝 밴드 면제 (어느 손이든 타격 하강 중, 0/1)
+            "stick_ramp": torch.full_like(stick_dist, self.stick_ramp),                   # 스틱 거리 패널티 램프 (0~1)
+            "stick_success_ema": torch.full_like(stick_dist, self.success_ema),           # 램프용 성공률 EMA
+            # **{f"self_{a}_{b}": self_contact[:, i, j].float()   # 조합별 자기 충돌 [왼 링크]_[오른 링크]
+            #    for i, a in enumerate(("upper", "fore", "wrist")) for j, b in enumerate(("upper", "fore", "wrist"))},
+            **{f"self_{k}": self_contact[:, i].float()          # 종류별 자기 충돌 (0/1)
+               for i, k in enumerate(("arm_arm", "arm_body", "same_arm"))},
             "v_matched_sum": (hit.matched_speed * hit.matched).sum(dim=-1),            # 맞힌 타격 내려치는 속도 합 [m/s] (÷ n_matched = 평균)
             "w_matched_sum": (hit.matched_wrist_vel * hit.matched).sum(dim=-1),        # 맞힌 타격 손목 각속도 합 [rad/s], 내려치는 방향 + (÷ n_matched = 평균)
             "drop_deg_matched_sum": torch.rad2deg(hit.matched_wrist_drop * hit.matched).sum(dim=-1),   # 맞힌 타격 내려친 폭 합 [deg] (÷ n_matched = 평균)

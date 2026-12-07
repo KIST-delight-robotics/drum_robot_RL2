@@ -178,16 +178,25 @@ class DrumRobotEnvCfg(DirectRLEnvCfg):
 
     # 자기 충돌 접촉 센서: 왼팔 링크(상완·전완·손목)마다 1개, 오른팔 링크 3개만 걸러 받음 (force_matrix 는 센서당 prim 1개일 때 정확)
     #   손목 링크 = 손목 캡슐 + 스틱 캡슐 -> 스틱·손목끼리 접촉도 잡힘. 드럼 접촉용 contact_L/R 와 별개
-    self_contact_upper_cfg: ContactSensorCfg = ContactSensorCfg(
-        prim_path="/World/envs/env_.*/Robot/drumrobot_RL_urdf/left_shoulder_2",
-        filter_prim_paths_expr=[f"/World/envs/env_.*/Robot/drumrobot_RL_urdf/right_{n}" for n in ("shoulder_2", "elbow", "wrist")],
-        history_length=decimation,          # 정책 스텝 안의 물리 스텝 모두 기록
-    )
-    self_contact_fore_cfg: ContactSensorCfg = self_contact_upper_cfg.replace(
-        prim_path="/World/envs/env_.*/Robot/drumrobot_RL_urdf/left_elbow",
-    )
-    self_contact_wrist_cfg: ContactSensorCfg = self_contact_upper_cfg.replace(
+    # self_contact_upper_cfg: ContactSensorCfg = ContactSensorCfg(
+    #     prim_path="/World/envs/env_.*/Robot/drumrobot_RL_urdf/left_shoulder_2",
+    #     filter_prim_paths_expr=[f"/World/envs/env_.*/Robot/drumrobot_RL_urdf/right_{n}" for n in ("shoulder_2", "elbow", "wrist")],
+    #     history_length=decimation,          # 정책 스텝 안의 물리 스텝 모두 기록
+    # )
+    # self_contact_fore_cfg: ContactSensorCfg = self_contact_upper_cfg.replace(
+    #     prim_path="/World/envs/env_.*/Robot/drumrobot_RL_urdf/left_elbow",
+    # )
+    # self_contact_wrist_cfg: ContactSensorCfg = self_contact_upper_cfg.replace(
+    #     prim_path="/World/envs/env_.*/Robot/drumrobot_RL_urdf/left_wrist",
+    # )
+    # 자기 충돌 (몸통 포함, table_collision_check.py 와 같은 판정): 팔 부위 8개마다 센서 1개, 로봇 나머지 11부위와의 접촉력을 부위별로 받음
+    #   바로 이어진 부위끼리는 USD 관절에서 충돌이 꺼져 있어 항상 0. 센서는 env._setup_scene 에서 아래 틀의 prim_path, filter 만 바꿔 만듦
+    self_contact_body: tuple = ("base_link", "waist", "head", "head_2")                                   # 몸통 (충돌체 있음)
+    self_contact_arm: tuple = ("left_shoulder_1", "left_shoulder_2", "left_elbow", "left_wrist",
+                               "right_shoulder_1", "right_shoulder_2", "right_elbow", "right_wrist")    # 팔 부위 (센서 다는 곳)
+    self_contact_cfg: ContactSensorCfg = ContactSensorCfg(
         prim_path="/World/envs/env_.*/Robot/drumrobot_RL_urdf/left_wrist",
+        history_length=decimation,          # 정책 스텝 안의 물리 스텝 모두 기록
     )
 
     # Scene

@@ -6,6 +6,7 @@ launcher
   2) worker 를 rank 순서대로 하나씩 실행: 앞 rank 가 준비 (WorkerArgs.mark_ready) 해야 다음을 띄움
      (Isaac Sim 여러 개를 동시에 초기화하면 크래시가 난 적이 있음, 원인 미확정)
   3) 감시: 하나라도 비정상 종료하면 나머지 전부 종료. launcher 가 중단돼도 (Ctrl+C, SIGTERM) 같음
+     실패한 worker 의 원인을 화면에 출력: 예외 요약 (error_{rank}.txt), 없으면 (시그널·크래시) 종료 원인 + 로그 끝부분
   4) 정리 (항상): worker 프로세스 그룹 전부 SIGKILL, MPS 데몬 종료
 worker 는 GPU 를 UUID 로 지정받아 (CUDA_VISIBLE_DEVICES) 자기 안에서는 cuda:0 하나만 봄
 """
@@ -23,6 +24,8 @@ from dataclasses import dataclass
 from typing import Callable
 
 from .mps_daemon import MpsDaemon
+
+LOG_TAIL_LINES = 15     # 예외 요약이 없을 때 보여 줄 worker 로그 끝 줄 수
 
 
 @dataclass
@@ -52,17 +55,30 @@ class WorkerArgs:
         # 초기화 끝 (다음 rank 를 띄워도 됨)
         open(os.path.join(self.dir, f"ready_{self.rank}"), "w").write(str(os.getpid()))
 
-    @staticmethod
-    def run(main: Callable[[], None]):
+    def run(self, main: Callable[[], None]):
         # worker 본문 실행 -> 종료 코드로 결과를 알림 (Isaac Sim 은 끝날 때 파이썬 예외를 삼키고 0 으로 끝내서 launcher 가 실패를 못 봄)
+        # 실패하면 원래 예외 요약을 error_{rank}.txt 로 (launcher 가 화면에 출력)
         try:
             main()
-        except BaseException:
+        except BaseException as e:
             traceback.print_exc()
             sys.stdout.flush(); sys.stderr.flush()
+            with open(os.path.join(self.dir, f"error_{self.rank}.txt"), "w") as f:
+                f.write(self._summary(e))
             os._exit(1)
         sys.stdout.flush(); sys.stderr.flush()
         os._exit(0)
+
+
+    @staticmethod
+    def _summary(e: BaseException) -> str:
+        # hydra 는 예외를 출력한 뒤 SystemExit 로 바꿔 던짐 -> 예외 사슬에서 SystemExit 가 아닌 원래 예외를 찾음
+        root = e
+        while isinstance(root, SystemExit) and (root.__cause__ or root.__context__):
+            root = root.__cause__ or root.__context__
+        tb = traceback.extract_tb(root.__traceback__)
+        where = f"  at {tb[-1].filename}:{tb[-1].lineno} ({tb[-1].name})\n" if tb else ""
+        return f"{type(root).__name__}: {root}\n{where}"
 
 
 class ProcessLauncher:
@@ -137,11 +153,23 @@ class ProcessLauncher:
     def _on_signal(self, signum, frame):
         raise KeyboardInterrupt(f"received signal {signum}")
 
+    def _report(self, rank: int, code: int):
+        # 실패한 worker 의 원인: 예외 요약, 없으면 종료 원인 + 로그 마지막 줄들
+        err = os.path.join(self.work_dir, f"error_{rank}.txt")
+        if os.path.exists(err):
+            self._log(f"worker {rank} error:\n{open(err).read().rstrip()}")
+            return
+        why = f"killed by {signal.Signals(-code).name}" if code < 0 else f"exit code {code}"
+        lines = open(os.path.join(self.work_dir, f"worker_{rank}.log"), errors="replace").read().replace("\r", "\n").splitlines()
+        tail = "\n".join(l for l in lines if l.strip())[-3000:].splitlines()[-LOG_TAIL_LINES:]
+        self._log(f"worker {rank} {why} (no Python exception), last log lines:\n" + "\n".join(tail))
+
     def _wait_ready(self, r: int) -> bool:
         t = time.time()
         while not os.path.exists(os.path.join(self.work_dir, f"ready_{r}")):
             if self.procs[r].poll() is not None:
                 self._log(f"worker {r} exited during init (code {self.procs[r].returncode})")
+                self._report(r, self.procs[r].returncode)
                 return False
             dead = [k for k, p in enumerate(self.procs[:r]) if p.poll() is not None]
             if dead:
@@ -159,6 +187,8 @@ class ProcessLauncher:
             bad = [(k, c) for k, c in enumerate(codes) if c not in (None, 0)]
             if bad:
                 self._log(f"worker failed [(rank, exit code)] {bad} -> stopping all")
+                for k, c in bad:
+                    self._report(k, c)
                 return 1
             if all(c == 0 for c in codes):
                 return 0

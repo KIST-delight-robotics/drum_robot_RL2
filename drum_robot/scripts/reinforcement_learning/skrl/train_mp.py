@@ -113,4 +113,4 @@ def main(env_cfg, agent_cfg: dict):
     channel.close()
 
 
-WorkerArgs.run(main)
+WorkerArgs(args_cli).run(main)

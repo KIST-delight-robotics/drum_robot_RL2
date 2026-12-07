@@ -63,8 +63,10 @@ from drum_robot.multiproc.shared_tensors import SharedTensors
 from drum_robot.tasks.drumrobot.drumrobot_cfg import DrumRobotEnvCfg
 from drum_robot.tasks.drumrobot.drumrobot_env import DrumRobotEnv
 
+w = WorkerArgs(wa)
+
+
 def main():
-    w = WorkerArgs(wa)
     K, r, N, T = w.num_procs, w.rank, w.envs_per_proc, 64
     cfg = DrumRobotEnvCfg(); cfg.scene.num_envs = N; cfg.seed = 42 + r
     env = DrumRobotEnv(cfg)
@@ -127,4 +129,4 @@ def main():
     ch.close()
 
 
-WorkerArgs.run(main)
+w.run(main)

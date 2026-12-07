@@ -61,19 +61,20 @@ class JointDisturbance:
         self.wrist = torch.zeros((num_envs, 2), device=device)            # [왼, 오른]
 
     def apply(self, robot: Articulation, physics_dt: float):
+        # 제자리 갱신 (버퍼 주소 고정: 행동 CUDA Graph 안에서 불림)
         c = self.cfg
         if c.waist_dist_std <= 0:
             return
         N, dev = self.waist.shape[0], self.waist.device
         p = physics_dt / c.dist_hold_s                              # 물리 스텝마다 다시 뽑을 확률
         renew = torch.rand(N, 1, device=dev) < p
-        self.waist = torch.where(renew, c.waist_dist_std * torch.randn_like(self.waist), self.waist)
+        torch.where(renew, c.waist_dist_std * torch.randn_like(self.waist), self.waist, out=self.waist)
         robot.set_joint_effort_target(self.waist, joint_ids=self.waist_ids)
         renew_arm = torch.rand(N, 6, device=dev) < p                      # 관절마다 따로 다시 뽑음
-        self.arm = torch.where(renew_arm, c.arm_dist_std * torch.randn_like(self.arm), self.arm)
+        torch.where(renew_arm, c.arm_dist_std * torch.randn_like(self.arm), self.arm, out=self.arm)
         robot.set_joint_effort_target(self.arm, joint_ids=self.arm_ids)
         renew_wrist = torch.rand(N, 2, device=dev) < p
-        self.wrist = torch.where(renew_wrist, c.wrist_dist_std * torch.randn_like(self.wrist), self.wrist)
+        torch.where(renew_wrist, c.wrist_dist_std * torch.randn_like(self.wrist), self.wrist, out=self.wrist)
         robot.set_joint_effort_target(self.wrist, joint_ids=self.wrist_ids)
 
     def reset(self, env_ids: torch.Tensor):

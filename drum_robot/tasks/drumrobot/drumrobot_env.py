@@ -1,5 +1,6 @@
 from __future__ import annotations
                                                                 # 실제 패키지 누락이 아니라 Isaac Sim이 런타임에서 import path를 추가하는 구조 때문
+import functools
 import torch                                                    # pyright: ignore[reportMissingImports]
 from dataclasses import dataclass
 from typing import Sequence
@@ -116,7 +117,9 @@ class DrumRobotEnv(DirectRLEnv):
                                     self.wrist_body_ids, robot_spec.tip_offset_left, robot_spec.tip_offset_right,
                                     self.scene.env_origins, self.device)
         self.substep_record = SubstepRecord(N, self.cfg.decimation, self.device)
-        self.sim_inputs = SimInputs(self.robot, self.robot_interface, self.sensing.wrist_body_ids, N, self.device)   # 보상·관측 입력 (고정 주소)
+        self.sim_inputs = SimInputs(self.robot, self.robot_interface, self.sensing.wrist_body_ids, N, self.device)   # 행동·보상·관측 입력 (고정 주소)
+        self.action_in = torch.zeros((N, self.cfg.action_space), device=self.device)       # 정책 출력 복사 (고정 주소)
+        self.target_joint_pos = torch.zeros((N, len(self.ctrl_joint_ids)), device=self.device)   # 이번 정책 스텝 관절 목표 (USD 관절각, 고정 주소)
         self._substep = 0                                                                # 이번 정책 스텝에서 몇 번째 물리 스텝인지
 
         # ---- 시작 자세, 보상 ----
@@ -151,7 +154,10 @@ class DrumRobotEnv(DirectRLEnv):
                 ),
             ),
         )
-        # 보상·관측 계산 CUDA Graph (cfg.cuda_graph.enabled 끄면 그대로 실행)
+        # 행동·물리 스텝·보상·관측 계산 CUDA Graph (cfg.cuda_graph.enabled 끄면 그대로 실행). 물리 스텝은 번호 i 가 커널 인자라 번호마다 하나
+        self.action_graph = StepGraph(self.cfg.cuda_graph, self._compute_action, self, self.device)
+        self.substep_graphs = [StepGraph(self.cfg.cuda_graph, functools.partial(self._compute_substep, i), self, self.device)
+                               for i in range(self.cfg.decimation)]
         self.reward_graph = StepGraph(self.cfg.cuda_graph, self._compute_rewards, self, self.device)
         self.obs_graph = StepGraph(self.cfg.cuda_graph, self._compute_observations, self, self.device)
         self.visualizer = Visualizer(self.cfg.visualizer, list(self.instruments.all.keys()), N,
@@ -165,26 +171,36 @@ class DrumRobotEnv(DirectRLEnv):
 
     def _pre_physics_step(self, actions: torch.Tensor):
         # 행동 -> 누적 관절 목표 -> 실기 명령 해상도 -> USD 관절 순서 (물리 스텝마다 _apply_action 이 적용)
-        robot_q = self.motors.feedback_pos(self.robot_interface.joint_pos())     # max_lead 기준 = 실기 피드백 값
-        target_q = self.action.process(actions, robot_q)
-        self.target_joint_pos = self.robot_interface.to_usd_target(self.motors.command_pos(target_q))
-
+        # 입력 복사 (Graph 밖: 정책 출력·시뮬레이터 값은 주소가 매번 다름) -> GPU 계산 (Graph)
+        self.action_in.copy_(actions)
+        self.sim_inputs.read_state()
+        self.action_graph()
         self._substep = 0
 
+    def _compute_action(self):
+        # GPU 계산만 (_compute_rewards 와 같은 조건). 결과는 self.target_joint_pos 에 제자리로
+        robot_q = self.motors.feedback_pos(self.sim_inputs.joint_pos)            # max_lead 기준 = 실기 피드백 값
+        target_q = self.action.process(self.action_in, robot_q)
+        self.target_joint_pos.copy_(self.robot_interface.to_usd_target(self.motors.command_pos(target_q)))
         # NaN 행동: PhysX 에 쓰기 전에 GPU 에서 검사 (CPU 동기화 없음). 걸리면 그 자리에서 CUDA device-side assert 로 멈춤
         torch._assert_async(~torch.isnan(self.action.actions).any(), "NaN actions")
 
     def _apply_action(self):
-        # 물리 스텝마다: 이번 물리 스텝 직전 상태 기록 (타격 판정용) -> 지연된 명령 적용 -> 외란
-        i = self._substep
-        self.substep_record.record(
-            i,
-            tip_vz=self.sensing.tip_velocity()[..., 2],
-            wrist_vel=-self.robot_interface.joint_vel()[:, self.wrist_index],   # 내려치는 방향 + (손목 각도는 드는 쪽이 +)
-            wrist_pos=self.robot_interface.joint_pos()[:, self.wrist_index],
-        )
+        # 물리 스텝마다: 시뮬레이터 값 복사 (Graph 밖) -> 직전 상태 기록·지연된 명령·외란 (Graph, 물리 스텝 번호마다 하나)
+        self.sim_inputs.read_state()
+        self.sim_inputs.read_wrist_velocity()
+        self.substep_graphs[self._substep]()
         self._substep += 1
 
+    def _compute_substep(self, i: int):
+        # 물리 스텝 i: 이번 물리 스텝 직전 상태 기록 (타격 판정용) -> 지연된 명령 적용 -> 외란 (Isaac Lab 목표 버퍼에 제자리로 씀)
+        inp = self.sim_inputs
+        self.substep_record.record(
+            i,
+            tip_vz=self.sensing.tip_velocity_of(inp.wrist_quat, inp.wrist_com_vel, inp.wrist_ang_vel)[..., 2],
+            wrist_vel=-inp.joint_vel[:, self.wrist_index],                       # 내려치는 방향 + (손목 각도는 드는 쪽이 +)
+            wrist_pos=inp.joint_pos[:, self.wrist_index],
+        )
         self.robot.set_joint_position_target(self.motors.delay.apply(self.target_joint_pos), joint_ids=self.robot_interface.ctrl_joint_index)
         self.disturbance.apply(self.robot, self.physics_dt)
 

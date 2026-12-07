@@ -96,7 +96,7 @@ class ControlDelay:
         self.delay_max = int(max_steps)
         self.env_arange = torch.arange(num_envs, device=device)
         self.buf = torch.zeros((self.delay_max + 1, num_envs, num_joints), device=device)   # 지난 목표들
-        self.ptr = 0
+        self.ptr = torch.zeros((1,), dtype=torch.long, device=device)   # 이번 목표를 넣은 칸 (GPU: 파이썬 숫자면 CUDA Graph replay 때 안 바뀜, 0-dim 이면 인덱싱이 .item() 동기화)
         self.env_delay = torch.zeros((num_envs,), dtype=torch.long, device=device)        # env별 지연 (set_delay 로 정함)
 
     def set_delay(self, env_ids, steps: torch.Tensor):
@@ -107,8 +107,8 @@ class ControlDelay:
         if self.delay_max <= 0:
             return target
         n = self.delay_max + 1
-        self.ptr = (self.ptr + 1) % n
-        self.buf[self.ptr] = target
+        self.ptr.add_(1).remainder_(n)                           # 제자리 갱신 (주소 고정)
+        self.buf.index_copy_(0, self.ptr, target.unsqueeze(0))
         idx = (self.ptr - self.env_delay) % n                    # (N,) env별 읽을 칸
         return self.buf[idx, self.env_arange]                    # (N, 9)
 

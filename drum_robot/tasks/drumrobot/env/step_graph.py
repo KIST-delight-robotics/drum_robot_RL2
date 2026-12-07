@@ -1,7 +1,8 @@
 """
-CUDA Graph: 보상·관측 계산 (_compute_rewards / _compute_observations) 을 한 번 캡처해 두고 매 스텝 다시 실행 (replay)
+CUDA Graph: 행동·물리 스텝·보상·관측 계산 (_compute_action / _compute_substep / _compute_rewards / _compute_observations) 을
+한 번 캡처해 두고 매 스텝 다시 실행 (replay)
 
-정책 스텝마다 커널 ~1000개를 파이썬이 하나씩 넣는 CPU 시간 (실행 1개 10~15 µs) 을 replay 한 번으로 줄임
+정책 스텝마다 커널 수백~천 개를 파이썬이 하나씩 넣는 CPU 시간 (실행 1개 10~15 µs) 을 replay 한 번으로 줄임
 조건 (계산 함수 쪽에서 지킴):
   - 입력·상태는 고정 주소 텐서 (시뮬레이터 값은 SimInputs 로 복사, 상태는 제자리 갱신)
   - GPU -> CPU 동기화 없음, 파이썬 상태 바꾸지 않음 (replay 때는 파이썬 코드가 돌지 않음)
@@ -17,6 +18,7 @@ env 에서 닿는 우리 객체 (drum_robot.*) 의 텐서 주소와 파이썬 �
 
 from __future__ import annotations
 
+import functools
 from typing import Any, Callable
 
 import torch                                                    # pyright: ignore[reportMissingImports]
@@ -25,7 +27,7 @@ from isaaclab.utils import configclass                          # pyright: ignor
 
 @configclass
 class StepGraphCfg:
-    enabled: bool = True        # 보상·관측 계산을 CUDA Graph 로. 환경 안쪽에 hook 을 걸거나 텐서를 바꿔 끼우는 테스트는 False (replay 때 hook 이 안 불림)
+    enabled: bool = True        # 행동·물리 스텝·보상·관측 계산을 CUDA Graph 로. 환경 안쪽에 hook 을 걸거나 텐서를 바꿔 끼우는 테스트는 False (replay 때 hook 이 안 불림)
                                 # 매 호출 때 읽음: 만든 뒤 첫 스텝 전에 꺼도 됨 (align_record)
     warmup_steps: int = 1       # 캡처 전 별도 stream 에서 그대로 실행하는 횟수 (실제 스텝)
 
@@ -64,6 +66,7 @@ class StepGraph:
         # root: 캡처 직후 점검 대상의 뿌리 (env)
         self.cfg = cfg
         self.fn = fn
+        self.name = f"{fn.func.__name__}{fn.args}" if isinstance(fn, functools.partial) else fn.__name__   # 오류 메시지용
         self.root = root
         self.device = device
         self.calls = 0
@@ -90,6 +93,6 @@ class StepGraph:
             after = _snapshot(self.root)
             changed = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
             if changed:
-                raise RuntimeError(f"CUDA Graph 캡처 중 상태가 바뀜 (제자리 갱신·GPU 텐서로 바꿔야 함, {self.fn.__name__}): {changed}")
+                raise RuntimeError(f"CUDA Graph 캡처 중 상태가 바뀜 (제자리 갱신·GPU 텐서로 바꿔야 함, {self.name}): {changed}")
         self.graph.replay()
         return self.out

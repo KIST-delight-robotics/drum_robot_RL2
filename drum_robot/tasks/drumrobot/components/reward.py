@@ -34,10 +34,10 @@ class AlignmentRewardCfg:
 
 
 class AlignmentReward:
-    def __init__(self, cfg: AlignmentRewardCfg, joint_names: list):
+    def __init__(self, cfg: AlignmentRewardCfg, joint_names: list, device):
         self.cfg = cfg
         self.j_waist = joint_names.index("waist_joint")
-        self.j_yaw = [joint_names.index("right_shoulder_1"), joint_names.index("left_shoulder_1")]   # [오른, 왼] (yaw_ref 순서)
+        self.j_yaw = torch.tensor([joint_names.index("right_shoulder_1"), joint_names.index("left_shoulder_1")], device=device)   # [오른, 왼] (yaw_ref 순서), GPU 인덱스 (list 로 인덱싱하면 호출마다 CPU->GPU 복사 = 동기화)
 
     def compute(self, target: AlignmentTarget, joint_pos: torch.Tensor) -> tuple[torch.Tensor, dict]:
         # target: 이번 스텝 정렬 목표, joint_pos: (N, 9) 로봇 좌표계 관절각 (ctrl 관절 순서)
@@ -98,11 +98,11 @@ class RewardCfg:
 class RewardComputer:
     def __init__(self, cfg: RewardCfg, joint_names: list, num_envs: int, device):
         self.cfg = cfg
-        self.alignment = AlignmentReward(cfg.align, joint_names)
+        self.alignment = AlignmentReward(cfg.align, joint_names, device)
         self.prev_a = torch.zeros((num_envs, len(joint_names)), device=device)  # 직전 스텝 행동 (행동 변화 비용용)
         self.act_rate_w = torch.tensor([cfg.w_act_rate_wrist if "wrist" in n else cfg.w_act_rate for n in joint_names], device=device)   # (9,) 관절별 행동 변화 비용 가중치 (손목만 w_act_rate_wrist)
         self.j_waist = joint_names.index("waist_joint")                              # 허리 관절 인덱스 (허리 속도 비용용)
-        self.j_yaw = [joint_names.index("right_shoulder_1"), joint_names.index("left_shoulder_1")]   # 어깨 yaw [오른, 왼] (yaw 속도 비용용)
+        self.j_yaw = torch.tensor([joint_names.index("right_shoulder_1"), joint_names.index("left_shoulder_1")], device=device)   # 어깨 yaw [오른, 왼] (yaw 속도 비용용), GPU 인덱스 (list 로 인덱싱하면 호출마다 CPU->GPU 복사 = 동기화)
         self.env_arange = torch.arange(num_envs, device=device)
         self.prev_tip = torch.zeros((num_envs, 2, 3), device=device)                       # 직전 스텝 팁 위치 [왼손, 오른손] (진척 보상용)
         self.has_prev_tip = torch.zeros(num_envs, dtype=torch.bool, device=device)         # 리셋 직후 첫 스텝은 직전 위치 없음 -> 진척 0

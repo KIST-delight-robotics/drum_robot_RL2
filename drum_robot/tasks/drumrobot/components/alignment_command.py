@@ -64,6 +64,7 @@ class AlignmentCommand:
         self.j_waist = joint_names.index("waist_joint")
         self.j_r = joint_names.index("right_shoulder_1")
         self.j_l = joint_names.index("left_shoulder_1")
+        self.j_yaw = torch.tensor([self.j_r, self.j_l], device=device)   # 어깨 yaw [오른, 왼], # GPU 인덱스 (list 로 인덱싱하면 호출마다 CPU->GPU 복사 = 동기화)
 
         N, M = num_envs, num_drums
         self.M = M
@@ -185,12 +186,12 @@ class AlignmentCommand:
         self.ref_vel = (self.target_waist - self.ref_from) * 30 * tau ** 2 * (1 - tau) ** 2 / self.waist_D               # θ̇0_d = ds/dτ / D
 
         # 5) 어깨 yaw 기준 궤적: 끝점 θk* = 양자화된 실제 허리 q0 기준, 그 손 목표 드럼이 바뀌면 직전 θk_d 에서 다시 시작
-        q_yaw = joint_pos[:, [self.j_r, self.j_l]]                                  # (N, 2) [오른, 왼]
+        q_yaw = joint_pos[:, self.j_yaw]                                  # (N, 2) [오른, 왼]
         yaw_end = q_yaw + self._yaw_errors(joint_pos, drum_pos, waist_q)            # (N, 2) θk* (관절 각도 근처로 표현)
         prev_ref_yaw = self.ref_yaw.clone()                                         # 직전 스텝 θk_d (속도 차분용)
         moved_yaw = torch.stack([self.target_r != prev_r, self.target_l != prev_l], dim=1) | self.yaw_new[:, None]   # (N, 2) 목표 드럼이 바뀐 손
         self.yaw_new[:] = False
-        t_yaw = arm_t[:, [1, 0]].masked_fill(~arm_valid[:, [1, 0]], 1.0)            # (N, 2) 그 손 다음 음표까지 남은 시간 (없으면 1) [오른, 왼]
+        t_yaw = arm_t.flip(1).masked_fill(~arm_valid.flip(1), 1.0)            # (N, 2) 그 손 다음 음표까지 남은 시간 (없으면 1) [오른, 왼]
         self.yaw_s = torch.where(moved_yaw, torch.zeros_like(self.yaw_s), self.yaw_s + self.step_dt)
         self.yaw_D = torch.where(moved_yaw, (t_yaw * self.horizon_s).clamp(min=self.step_dt), self.yaw_D)
         self.ref_yaw_from = torch.where(moved_yaw, self.ref_yaw, self.ref_yaw_from)

@@ -38,11 +38,13 @@ class JointTargetAction:
         # actions: (N, 9) 정책 출력, robot_q: (N, 9) 실기 피드백과 같은 측정 각도 (max_lead 기준)
         # 갱신: self.actions = 적용한 행동 (clamp ±1, 고정 관절 0), self.target_q = 새 누적 목표
         actions = torch.clamp(actions.to(torch.float32), -1.0, 1.0)
-        actions[:, self.frozen_ids] = 0.0                                                    # 고정 관절 = 목표 유지
+        if self.frozen_ids:                                                                  # 고정 관절 = 목표 유지 (기본 없음: list 검사라 동기화 없음)
+            actions[:, self.frozen_ids] = 0.0
         target_q = self.target_q + actions * self.scale * self.dt                            # 직전 목표 + 행동 (행동 0이면 목표 유지 -> 중력을 버팀)
         target_q = torch.max(torch.min(target_q, robot_q + self.max_lead), robot_q - self.max_lead)   # 측정값 ± 최대 앞섬
         target_q = torch.max(torch.min(target_q, self.high), self.low)                      # 관절 제한
-        self.actions, self.target_q = actions, target_q
+        self.actions.copy_(actions)                                                          # 버퍼 주소 유지 (CUDA Graph 대비)
+        self.target_q.copy_(target_q)
         return target_q
 
     def reset(self, env_ids: torch.Tensor, init_q: torch.Tensor):

@@ -104,6 +104,7 @@ class StickingPlanner:
         c = torch.arange(C, device=self.device).unsqueeze(1)
         k = torch.arange(num_events, device=self.device).unsqueeze(0)
         self.bits = ((c >> k) & 1).bool()                                         # (C, K) 조합 c 의 k 번째 비트
+        self.discount = torch.tensor([cfg.gamma ** k for k in range(num_events)], device=self.device).view(1, 1, num_events, 1)   # gamma^k (매 호출 만들면 CPU->GPU 복사)
 
         # 확정 표 (N, T+1). 값 = 확정 비트 (0, 1), 미확정 -1. 마지막 열은 쓰지 않는 쓰레기 칸
         self.commit = torch.full((num_envs, episode_length_step + 1), -1, dtype=torch.int8, device=self.device)
@@ -177,8 +178,7 @@ class StickingPlanner:
         c_v = ((vel - v_req) ** 2).sum(dim=-1) / (cfg.v_ref ** 2)
         gap_s = (t_k - t_last) * self.step_dt
         c_r = (1.0 - gap_s / cfg.t_rearm_s).clamp(min=0.0) ** 2
-        g = torch.tensor([cfg.gamma ** k for k in range(K)], device=dev).view(1, 1, K, 1)
-        hf = hit.float() * g
+        hf = hit.float() * self.discount
         role = self.role[torch.arange(2, device=dev).view(1, 1, 1, 2), d_idx]     # (N, C, K, 2)
         terms = torch.stack([hf * cfg.lambda_m * cfg.w_d * c_d,
                              hf * cfg.lambda_m * cfg.w_v * c_v,

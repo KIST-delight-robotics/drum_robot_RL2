@@ -50,6 +50,8 @@ class DrumRobotEnv(DirectRLEnv):
 
         self.episode_length_step = int(self.cfg.episode_length_s / self.step_dt)
         self.steps = torch.zeros((N,), device=self.device, dtype=torch.int64)
+        # NaN 기록 [보상, 관측]: 매 스텝 GPU 에서 누적만 하고 (동기화 없음) PPO 업데이트 전에 check_nan() 이 확인
+        self.nan_seen = torch.zeros(2, device=self.device, dtype=torch.bool)
 
         # ---- 드럼 ----
         self.instruments = Instruments()
@@ -80,6 +82,7 @@ class DrumRobotEnv(DirectRLEnv):
                                   N, rand_cfg.delay_steps_max, self.device)
         self.delay_rand = DelayRandomizer(rand_cfg, self.motors.delay, N, self.device)                   # env별 명령 지연
         self.wrist_ids = [i for i, n in enumerate(ctrl_joint_names) if "wrist" in n]   # 제어 관절 순서 [왼, 오른]
+        self.wrist_index = torch.tensor(self.wrist_ids, device=self.device)               # GPU 인덱스 (list 로 인덱싱하면 호출마다 CPU->GPU 복사 = 동기화)
         self.waist_ctrl_id = ctrl_joint_names.index("waist_joint")
         self.yaw_ctrl_ids = [ctrl_joint_names.index("right_shoulder_1"), ctrl_joint_names.index("left_shoulder_1")]   # 어깨 yaw [오른, 왼]
         self.disturbance = JointDisturbance(
@@ -150,8 +153,8 @@ class DrumRobotEnv(DirectRLEnv):
 
         self._substep = 0
 
-        if torch.isnan(self.action.actions).any():
-            raise RuntimeError("NaN actions")
+        # NaN 행동: PhysX 에 쓰기 전에 GPU 에서 검사 (CPU 동기화 없음). 걸리면 그 자리에서 CUDA device-side assert 로 멈춤
+        torch._assert_async(~torch.isnan(self.action.actions).any(), "NaN actions")
 
     def _apply_action(self):
         # 물리 스텝마다: 이번 물리 스텝 직전 상태 기록 (타격 판정용) -> 지연된 명령 적용 -> 외란
@@ -159,13 +162,19 @@ class DrumRobotEnv(DirectRLEnv):
         self.substep_record.record(
             i,
             tip_vz=self.sensing.tip_velocity()[..., 2],
-            wrist_vel=-self.robot_interface.joint_vel()[:, self.wrist_ids],   # 내려치는 방향 + (손목 각도는 드는 쪽이 +)
-            wrist_pos=self.robot_interface.joint_pos()[:, self.wrist_ids],
+            wrist_vel=-self.robot_interface.joint_vel()[:, self.wrist_index],   # 내려치는 방향 + (손목 각도는 드는 쪽이 +)
+            wrist_pos=self.robot_interface.joint_pos()[:, self.wrist_index],
         )
         self._substep += 1
 
-        self.robot.set_joint_position_target(self.motors.delay.apply(self.target_joint_pos), joint_ids=self.ctrl_joint_ids)
+        self.robot.set_joint_position_target(self.motors.delay.apply(self.target_joint_pos), joint_ids=self.robot_interface.ctrl_joint_index)
         self.disturbance.apply(self.robot, self.physics_dt)
+
+    def check_nan(self):
+        # PPO 업데이트 전에 (train.py): 지난 업데이트 뒤로 보상·관측에 NaN 이 있었으면 멈춤. 여기서만 GPU -> CPU 동기화
+        seen = self.nan_seen.tolist()
+        if any(seen):
+            raise RuntimeError("NaN " + ", ".join(n for n, s in zip(("reward", "obs"), seen) if s))
 
     def _get_dones(self) -> tuple[torch.Tensor, torch.Tensor]:
         # 시간 초과만 (넘어짐 같은 실패 종료 없음)
@@ -221,7 +230,7 @@ class DrumRobotEnv(DirectRLEnv):
             self_contact=self_contact,
             tip_pos=tip_pos,
             arm_matched=arm_matched,
-            wrist_pos=self.robot.data.body_pos_w[:, self.wrist_body_ids] - self.scene.env_origins[:, None],   # (N, 2, 3) 손목 링크 원점 (env 좌표, 스틱 선분 시작)
+            wrist_pos=self.robot.data.body_pos_w[:, self.sensing.wrist_body_ids] - self.scene.env_origins[:, None],   # (N, 2, 3) 손목 링크 원점 (env 좌표, 스틱 선분 시작)
             tip_vel=self.sensing.tip_velocity(),                                                                # (N, 2, 3) 스틱 끝 속도 (밴드 면제 판단)
         )
 
@@ -230,8 +239,7 @@ class DrumRobotEnv(DirectRLEnv):
         self.extras["log"] = {k: v.float().mean() for k, v in reward_log.items()}   # 텐서보드: skrl 이 "Info / 키" 로 기록 (전체 env 평균)
         self.visualizer.step(next_hits, tip_pos, hits.hit_per_arm)
 
-        if torch.isnan(reward).any():
-            raise RuntimeError("NaN reward")
+        self.nan_seen[0] |= torch.isnan(reward).any()
         return reward
 
     def _reset_idx(self, env_ids: Sequence[int] | None):
@@ -284,6 +292,5 @@ class DrumRobotEnv(DirectRLEnv):
             last_action=self.action.actions,
             max_lead=self.action.max_lead,
         )
-        if torch.isnan(obs).any():
-            raise RuntimeError("NaN obs")
+        self.nan_seen[1] |= torch.isnan(obs).any()
         return {"policy": obs}

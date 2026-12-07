@@ -19,7 +19,7 @@ class StickSensing:
         self.env_origins = env_origins                                          # (N, 3) env 원점 (월드)
         self.contact_L, self.contact_R = contact_L, contact_R
         self.self_contacts, self.self_kind = self_contacts, self_kind
-        self.wrist_body_ids = wrist_body_ids                                    # [왼 손목, 오른 손목] 링크 번호
+        self.wrist_body_ids = torch.tensor(wrist_body_ids, device=device)       # [왼 손목, 오른 손목] 링크 번호 # GPU 인덱스 (list 로 인덱싱하면 호출마다 CPU->GPU 복사 = 동기화)
         self.stick_tip_off = torch.tensor([tip_offset_left, tip_offset_right], device=device)    # (2, 3) 손목 링크 -> 스틱 끝
         self.stick_tip_x = torch.tensor([tip_offset_left[0], tip_offset_right[0]], device=device).view(1, 2, 1)   # 손목 링크 x축(스틱 축) 위 스틱 끝 [m]
         self.tip_from_com = None    # (N, 2, 3) 손목 질량중심 -> 스틱 끝 (링크 좌표), tip_velocity 첫 호출 때 한 번 채움

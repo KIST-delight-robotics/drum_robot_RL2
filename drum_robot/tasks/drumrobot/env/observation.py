@@ -27,7 +27,7 @@ class ObservationBuilder:
                  waist_id: int, yaw_ids: list[int], step_dt: float, device):
         self.motors = motors
         self.num_envs, self.num_drums = num_envs, num_drums
-        self.waist_id, self.yaw_ids = waist_id, yaw_ids     # 제어 관절 순서 번호
+        self.waist_id, self.yaw_ids = waist_id, torch.tensor(yaw_ids, device=device)     # 제어 관절 순서 번호, yaw: # GPU 인덱스 (list 로 인덱싱하면 호출마다 CPU->GPU 복사 = 동기화)
         self.step_dt = step_dt
 
         M = num_drums
@@ -52,7 +52,7 @@ class ObservationBuilder:
         self.drum_half_range = (0.5 * (drum_max - drum_min) + 1e-6).view(1, 1, 3)
 
         # 속도 피드백 없는 모터(손목)의 속도 = 위치 유한차분 (실기 obs_builder)
-        self.diff_ids = motors.no_vel_feedback_ids
+        self.diff_ids = torch.tensor(motors.no_vel_feedback_ids, device=device, dtype=torch.long)   # GPU 인덱스 (list 로 인덱싱하면 호출마다 CPU->GPU 복사 = 동기화)
         self.wrist_prev_q = torch.zeros((num_envs, len(self.diff_ids)), device=device)    # 직전 위치
         self.wrist_seeded = torch.zeros((num_envs,), dtype=torch.bool, device=device)  # 리셋 뒤 첫 관측은 손목 속도 0
 
@@ -60,12 +60,12 @@ class ObservationBuilder:
         # 관절 위치·속도 (N, 9) -> 실기에서 받는 값: 엔코더·MIT 양자화, 손목 속도는 위치 차분
         joint_pos = self.motors.feedback_pos(joint_pos)
         joint_vel = self.motors.feedback_vel(joint_vel)
-        if self.diff_ids:                                                       # 속도 피드백 없는 모터 (손목): 실기처럼 위치 차분
+        if len(self.diff_ids):                                                       # 속도 피드백 없는 모터 (손목): 실기처럼 위치 차분
             wq = joint_pos[:, self.diff_ids]
             wv = torch.where(self.wrist_seeded[:, None], (wq - self.wrist_prev_q) / self.step_dt, torch.zeros_like(wq))   # 실기: 손목 위치 유한차분 (정책 주기)
             joint_vel = joint_vel.clone()
             joint_vel[:, self.diff_ids] = wv
-            self.wrist_prev_q = wq.clone()
+            self.wrist_prev_q.copy_(wq)
             self.wrist_seeded[:] = True
         return joint_pos, joint_vel
 

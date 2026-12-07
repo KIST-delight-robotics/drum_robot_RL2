@@ -32,6 +32,7 @@ class RDS:
         self.device = torch.device(device)
         self.cfg = cfg
         self.max_lookahead_step = max_lookahead_step
+        self.hit_rank = torch.arange(cfg.num_hits, device=self.device)                  # 다음 음표 순번 0..K-1 (get_next_hits)
         args = (num_drums, episode_length_step, step_dt, hit_window_step, cfg.start_offset_steps, device)
         self.midi = MidiScoreBank(cfg.midi, *args)
         self.random = RandomScoreGenerator(cfg.random, *args)
@@ -53,7 +54,6 @@ class RDS:
         """
         N, T, M = self.rds.shape
         L = self.max_lookahead_step
-        K = self.cfg.num_hits
 
         # 현재 step부터 L step 이후까지의 index 생성
         offsets = torch.arange(L, device=self.device, dtype=torch.long)  # (L,) # offset=0을 포함
@@ -78,28 +78,19 @@ class RDS:
         # event가 아닌 위치도 값은 생기지만 event_mask로 다시 걸러냄
         event_order = torch.cumsum(event_mask.to(torch.long), dim=1) - 1    # (N, L)  # torch.cumsum: dim 방향으로 누적 합
 
-        # K개까지만 선택
-        selected = event_mask & (event_order >= 0) & (event_order < K)  # (N, L)
+        # k 번째 이벤트 (k = 0..K-1) 의 시점: event_order == k 인 첫 위치 (고정 모양, 개수에 따라 갈라지지 않음 -> 동기화 없음)
+        kth = event_mask.unsqueeze(-1) & (event_order.unsqueeze(-1) == self.hit_rank)   # (N, L, K) 많아야 하나
+        has = kth.any(dim=1)                                                            # (N, K)
+        time_idx = kth.int().argmax(dim=1)                                              # (N, K) 없으면 0 (has 로 거름)
 
-        # 출력 버퍼 생성
-        next_targets = torch.zeros((N, K, M), device=self.device, dtype=torch.float32)
-        next_times = torch.ones((N, K, 1), device=self.device, dtype=torch.float32)
-        next_valid = torch.zeros((N, K, 1), device=self.device, dtype=torch.float32)
+        # target multi-hot (악보 값 = 세기)
+        rows = future_rds.gather(1, time_idx.unsqueeze(-1).expand(-1, -1, M)).to(torch.float32)   # (N, K, M)
+        next_targets = torch.where(has.unsqueeze(-1), rows, 0.0)
 
-        if selected.any():
-            env_idx, time_idx = torch.where(selected)      # 선택된 event 위치  # (num_selected,)
-            hit_idx = event_order[env_idx, time_idx]       # 몇 번째 hit인지, 0 ~ K-1
-
-            # target multi-hot
-            next_targets[env_idx, hit_idx] = future_rds[env_idx, time_idx].to(torch.float32)
-
-            # normalized time_to_hit
-            # offset 0이면 지금, offset L이면 horizon 끝
-            time_norm = offsets[time_idx].to(torch.float32) / float(L - 1)
-            time_norm = torch.clamp(time_norm, 0.0, 1.0)
-
-            next_times[env_idx, hit_idx, 0] = time_norm
-            next_valid[env_idx, hit_idx, 0] = 1.0
+        # normalized time_to_hit: offset 0이면 지금, offset L-1 이면 horizon 끝
+        time_norm = torch.clamp(offsets[time_idx].to(torch.float32) / float(L - 1), 0.0, 1.0)
+        next_times = torch.where(has, time_norm, 1.0).unsqueeze(-1)                     # (N, K, 1) 없으면 1
+        next_valid = has.to(torch.float32).unsqueeze(-1)                                # (N, K, 1)
 
         next_hits = torch.cat(
             [next_targets, next_times, next_valid],

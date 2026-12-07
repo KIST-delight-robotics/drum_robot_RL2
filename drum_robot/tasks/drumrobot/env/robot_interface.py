@@ -25,6 +25,7 @@ class RobotInterface:
         if len(ids) != len(spec.ctrl_joint_names):
             raise RuntimeError(f"ctrl_joint_ids mismatch: {len(ids)} (expected {len(spec.ctrl_joint_names)}). names={names}")
         self.ctrl_joint_ids = ids               # 제어 관절 9개의 articulation 번호 (= 제어 관절 순서)
+        self.ctrl_joint_index = torch.tensor(ids, device=device)   # GPU 인덱스 (list 로 인덱싱하면 호출마다 CPU->GPU 복사 = 동기화)
         self.ctrl_joint_names = names
         self.body_to_idx = {name: robot.find_bodies(name)[0][0] for name in robot.data.body_names}   # 링크 이름 -> 번호
 
@@ -37,11 +38,11 @@ class RobotInterface:
 
     def joint_pos(self) -> torch.Tensor:
         # (N, 9) 로봇 관절각 [rad]
-        return self.usd_dir * self.robot.data.joint_pos[:, self.ctrl_joint_ids]
+        return self.usd_dir * self.robot.data.joint_pos[:, self.ctrl_joint_index]
 
     def joint_vel(self) -> torch.Tensor:
         # (N, 9) 로봇 관절 속도 [rad/s]
-        return self.usd_dir * self.robot.data.joint_vel[:, self.ctrl_joint_ids]
+        return self.usd_dir * self.robot.data.joint_vel[:, self.ctrl_joint_index]
 
     def to_usd_target(self, q: torch.Tensor) -> torch.Tensor:
         # 로봇 관절각 목표 (N, 9) -> 관절 제한으로 자름 -> USD 관절각 (set_joint_position_target 에 그대로)

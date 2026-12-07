@@ -223,6 +223,14 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         print(f"[INFO] Loading model checkpoint from: {resume_path}")
         runner.agent.load(resume_path)
 
+    # PPO 업데이트 전에 NaN 확인: env 는 보상·관측 NaN 을 GPU 에서 누적만 하고 (매 스텝 동기화 없음) 여기서 한 번 확인
+    drum_env = env.unwrapped
+    agent_update = runner.agent._update
+    def _update_after_nan_check(timestep, timesteps):
+        drum_env.check_nan()
+        agent_update(timestep, timesteps)
+    runner.agent._update = _update_after_nan_check
+
     # run training
     runner.run()
 

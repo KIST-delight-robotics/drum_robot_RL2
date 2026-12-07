@@ -55,7 +55,7 @@ class JointDisturbance:
     # 외란 토크: 허리 1, 팔 6 (어깨 yaw·pitch·팔꿈치), 손목 2. 물리 스텝마다 확률적으로 새로 뽑아 hold_s 정도 유지
     def __init__(self, cfg: RandomizationCfg, num_envs: int, waist_id: int, arm_ids: list[int], wrist_ids: list[int], device):
         self.cfg = cfg
-        self.waist_id, self.arm_ids, self.wrist_ids = waist_id, arm_ids, wrist_ids     # articulation 관절 번호
+        self.waist_ids, self.arm_ids, self.wrist_ids = (torch.tensor(i, device=device) for i in ([waist_id], arm_ids, wrist_ids))   # articulation 관절 번호, # GPU 인덱스 (list 로 인덱싱하면 호출마다 CPU->GPU 복사 = 동기화)
         self.waist = torch.zeros((num_envs, 1), device=device)            # 지금 걸린 외란 [N m]
         self.arm = torch.zeros((num_envs, 6), device=device)
         self.wrist = torch.zeros((num_envs, 2), device=device)            # [왼, 오른]
@@ -68,7 +68,7 @@ class JointDisturbance:
         p = physics_dt / c.dist_hold_s                              # 물리 스텝마다 다시 뽑을 확률
         renew = torch.rand(N, 1, device=dev) < p
         self.waist = torch.where(renew, c.waist_dist_std * torch.randn_like(self.waist), self.waist)
-        robot.set_joint_effort_target(self.waist, joint_ids=[self.waist_id])
+        robot.set_joint_effort_target(self.waist, joint_ids=self.waist_ids)
         renew_arm = torch.rand(N, 6, device=dev) < p                      # 관절마다 따로 다시 뽑음
         self.arm = torch.where(renew_arm, c.arm_dist_std * torch.randn_like(self.arm), self.arm)
         robot.set_joint_effort_target(self.arm, joint_ids=self.arm_ids)
@@ -86,16 +86,17 @@ class JointDisturbance:
 class SensorNoise:
     # 관절 위치·속도 측정 잡음 (제어 관절 순서 (N, 9)). 양자화 전에 더함 (실기: 잡음 낀 실제 값을 엔코더가 읽음)
     def __init__(self, cfg: RandomizationCfg, tmotor_mask: torch.Tensor, wrist_ids: list[int], num_envs: int):
+        self.num_wrist = len(wrist_ids)
         self.cfg = cfg
         self.tmotor_mask = tmotor_mask                  # (1, 9) TMotor 관절
-        self.wrist_ids = wrist_ids                      # 손목 (Maxon) 관절
+        self.wrist_ids = torch.tensor(wrist_ids, device=tmotor_mask.device)   # 손목 (Maxon) 관절, # GPU 인덱스 (list 로 인덱싱하면 호출마다 CPU->GPU 복사 = 동기화)
         self.num_envs = num_envs
 
     def apply(self, joint_pos: torch.Tensor, joint_vel: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         c = self.cfg
         if c.pos_noise_std > 0:
             noise = c.pos_noise_std * torch.randn_like(joint_pos) * self.tmotor_mask                          # TMotor 관절 전부
-            noise[:, self.wrist_ids] = c.wrist_pos_noise_std * torch.randn(self.num_envs, len(self.wrist_ids), device=joint_pos.device)   # 손목 (Maxon)
+            noise[:, self.wrist_ids] = c.wrist_pos_noise_std * torch.randn(self.num_envs, self.num_wrist, device=joint_pos.device)   # 손목 (Maxon)
             joint_pos = joint_pos + noise
         if c.vel_noise_std > 0:
             noise = c.vel_noise_std * torch.randn_like(joint_vel) * self.tmotor_mask                          # TMotor 관절 전부

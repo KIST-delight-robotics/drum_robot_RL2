@@ -93,9 +93,9 @@ class StickHitDetector:
         # 손목 각도 기록: 물리 스텝 단위로 뒤에 붙임 -> 이번 정책 스텝의 D개 = 마지막 [H-D, H)
         H = self.wrist_hist.shape[1]
         fresh = self.wrist_fresh
-        self.wrist_hist[fresh] = wrist_pos_pre[fresh, :1].expand(-1, H, -1)    # 리셋 직후: 첫 각도로 채움 (폭 0)
+        hist = torch.where(fresh[:, None, None], wrist_pos_pre[:, :1].expand(-1, H, -1), self.wrist_hist)   # 리셋 직후: 첫 각도로 채움 (폭 0)
         self.wrist_fresh[:] = False
-        self.wrist_hist = torch.cat([self.wrist_hist[:, D:], wrist_pos_pre], dim=1)
+        self.wrist_hist.copy_(torch.cat([hist[:, D:], wrist_pos_pre], dim=1))   # 버퍼 주소 유지 (CUDA Graph 대비)
 
         # 타격 시각 [스텝, 연속값] = 접촉이 시작된 물리 스텝 구간의 가운데 (D=3 이면 steps - 5/6, -1/2, -1/6)
         hit_time = (steps - 1).view(N, 1, 1).float() + (first.float() + 0.5) / D

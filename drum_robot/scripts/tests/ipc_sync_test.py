@@ -30,8 +30,8 @@ import time
 p = argparse.ArgumentParser()
 p.add_argument("--procs", type=int, default=3)
 p.add_argument("--iters", type=int, default=200)
-p.add_argument("--gpu", type=int, default=1, help="MPS 데몬을 띄울 GPU (다른 사용자가 안 쓰는 GPU)")
-p.add_argument("--rank", type=int, default=None, help="(내부) worker 로 실행")
+p.add_argument("--gpu", type=int, default=1, help="GPU for the MPS daemon (one no other user is on)")
+p.add_argument("--rank", type=int, default=None, help="(internal) run as worker")
 p.add_argument("--port", type=int, default=None)
 p.add_argument("--no_event", action="store_true")
 p.add_argument("--out", default=None)
@@ -101,7 +101,7 @@ def launch():
     work = tempfile.mkdtemp(prefix="ipc_sync_test_")
     passed = True
     with MpsDaemon(args.gpu, os.path.join(work, "mps")) as mps:
-        print(f"MPS 데몬: GPU {args.gpu} ({mps.uuid}), 서버 시작 전 연결 {mps.connected_clients()}")
+        print(f"MPS daemon: GPU {args.gpu} ({mps.uuid}), connections before start {mps.connected_clients()}")
         for mode in ("event", "no_event"):
             out = os.path.join(work, f"{mode}.txt")
             port = 29500 + random.randint(100, 900)
@@ -120,14 +120,14 @@ def launch():
                     if pr.poll() is None:
                         os.killpg(pr.pid, signal.SIGKILL)
             if not os.path.exists(out):
-                print(f"{mode}: 실패 (로그 {work})"); passed = False; continue
+                print(f"{mode}: failed (logs {work})"); passed = False; continue
             res = ast.literal_eval(open(out).read())
             bad = sum(b + q for _, b, q in res)
-            print(f"{mode}: [(rank, 학습 쪽 rollout 불일치, 수집 쪽 파라미터 불일치)] = {res} | MPS 연결 {mps.connected_clients() - before}")
+            print(f"{mode}: [(rank, learner rollout mismatches, collector param mismatches)] = {res} | MPS connections {mps.connected_clients() - before}")
             passed &= (bad == 0) if mode == "event" else (bad > 0)
-        print(f"MPS 서버 pid {mps.server_pids()}")
+        print(f"MPS server pids {mps.server_pids()}")
     left = subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "nvidia-cuda-mps-control"], capture_output=True, text=True).stdout.split()
-    print(f"MPS 데몬 종료 후 남은 데몬: {left}")
+    print(f"daemons left after MPS stop: {left}")
     print("PASS" if passed else "FAIL")
 
 

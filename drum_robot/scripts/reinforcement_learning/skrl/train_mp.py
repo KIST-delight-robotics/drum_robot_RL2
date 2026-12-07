@@ -17,11 +17,11 @@ import sys
 
 parser = argparse.ArgumentParser(description="Single GPU + Multi Process PPO (skrl)")
 parser.add_argument("--task", type=str, required=True)
-parser.add_argument("--procs", type=int, default=2, help="프로세스 수 K")
-parser.add_argument("--envs", type=int, default=2048, help="프로세스당 env 수 N")
-parser.add_argument("--gpu", type=int, default=0, help="모든 프로세스가 쓰는 GPU (nvidia-smi 번호)")
-parser.add_argument("--no_mps", action="store_true", help="MPS 데몬 없이 (커널이 프로세스 사이에서 시분할)")
-parser.add_argument("--seed", type=int, default=None, help="rank r 의 seed = seed + r")
+parser.add_argument("--procs", type=int, default=2, help="number of processes K")
+parser.add_argument("--envs", type=int, default=2048, help="envs per process N (total envs = K * N)")
+parser.add_argument("--gpu", type=int, default=0, help="GPU shared by all processes (nvidia-smi index)")
+parser.add_argument("--no_mps", action="store_true", help="no MPS daemon (kernels time-slice between processes)")
+parser.add_argument("--seed", type=int, default=None, help="seed of rank r = seed + r")
 parser.add_argument("--max_iterations", type=int, default=None)
 parser.add_argument("--checkpoint", type=str, default=None)
 args_cli, _ = parser.parse_known_args()
@@ -35,7 +35,8 @@ if "--mp_rank" not in sys.argv:                  # worker 는 launcher 가 --mp_
 
     cfg = MultiProcCfg(num_procs=args_cli.procs, envs_per_proc=args_cli.envs, gpu=args_cli.gpu, mps=not args_cli.no_mps)
     work = tempfile.mkdtemp(prefix=f"train_mp_{datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}_")
-    print(f"[train_mp] {cfg} | worker 로그 {work}")
+    print(f"[train_mp] {cfg.num_procs} processes x {cfg.envs_per_proc} envs = {cfg.num_procs * cfg.envs_per_proc} envs total | GPU {cfg.gpu} | "
+          f"MPS {'on' if cfg.mps else 'off'} | worker logs {work}")
     sys.exit(ProcessLauncher(cfg, python_worker(os.path.abspath(__file__), [*sys.argv[1:], "--headless"]), work).run())
 
 # ---------------- worker ----------------
@@ -107,7 +108,7 @@ def main(env_cfg, agent_cfg: dict):
     start = time.time()
     runner.run()
     if learner:
-        print(f"Training time: {round(time.time() - start, 2)} seconds")
+        print(f"Training time: {time.time() - start:.1f} seconds")
     channel.barrier()
     channel.close()
 

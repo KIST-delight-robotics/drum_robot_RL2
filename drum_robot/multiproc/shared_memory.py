@@ -56,7 +56,7 @@ class SharedMemory(RandomMemory):
         for name, tensor in tensors.items():
             if name in self.tensors:
                 if tensor.shape[0] != self.envs_per_proc:
-                    raise ValueError(f"{name}: env 수 {tensor.shape[0]} != 프로세스당 env {self.envs_per_proc}")
+                    raise ValueError(f"{name}: {tensor.shape[0]} envs != envs per process {self.envs_per_proc}")
                 self.tensors[name][self.memory_index, self.rank_slice].copy_(tensor)
         self.memory_index += 1
         if self.memory_index >= self.memory_size:

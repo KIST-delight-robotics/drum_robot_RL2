@@ -111,7 +111,7 @@ class ProcessLauncher:
         try:
             if self.mps:
                 self.mps.start()
-                self._log(f"MPS 데몬 시작: GPU {self.cfg.gpu} ({self.mps.uuid}), 서버 {self.mps.server_pids()}")
+                self._log(f"MPS daemon started: GPU {self.cfg.gpu} ({self.mps.uuid})")
             env, port = self._env(), self._free_port()
             for r in range(self.cfg.num_procs):
                 mp_args = ["--mp_rank", str(r), "--mp_procs", str(self.cfg.num_procs), "--mp_envs", str(self.cfg.envs_per_proc),
@@ -121,7 +121,7 @@ class ProcessLauncher:
                                                    start_new_session=True))
                 if not self._wait_ready(r):
                     return code
-                self._log(f"worker {r} 준비 (pid {self.procs[r].pid})")
+                self._log(f"worker {r} ready (pid {self.procs[r].pid})")
             code = self._watch()
             return code
         finally:
@@ -129,26 +129,26 @@ class ProcessLauncher:
             if self.mps:
                 clients = self.mps.connected_clients()
                 self.mps.stop()
-                self._log(f"MPS 데몬 종료 (서버 로그 클라이언트 연결 {clients})")
+                self._log(f"MPS daemon stopped (client connections in server log: {clients})")
             for s, h in prev.items():
                 signal.signal(s, h)
-            self._log(f"종료 코드 {code}, 로그 {self.work_dir}")
+            self._log(f"exit code {code}, worker logs {self.work_dir}")
 
     def _on_signal(self, signum, frame):
-        raise KeyboardInterrupt(f"signal {signum}")
+        raise KeyboardInterrupt(f"received signal {signum}")
 
     def _wait_ready(self, r: int) -> bool:
         t = time.time()
         while not os.path.exists(os.path.join(self.work_dir, f"ready_{r}")):
             if self.procs[r].poll() is not None:
-                self._log(f"worker {r} 초기화 중 종료 (코드 {self.procs[r].returncode})")
+                self._log(f"worker {r} exited during init (code {self.procs[r].returncode})")
                 return False
             dead = [k for k, p in enumerate(self.procs[:r]) if p.poll() is not None]
             if dead:
-                self._log(f"worker {dead} 가 worker {r} 초기화 중 종료")
+                self._log(f"worker {dead} exited while worker {r} was initializing")
                 return False
             if time.time() - t > self.cfg.init_timeout_s:
-                self._log(f"worker {r} 초기화 시간 초과")
+                self._log(f"worker {r} init timed out")
                 return False
             time.sleep(0.2)
         return True
@@ -158,7 +158,7 @@ class ProcessLauncher:
             codes = [p.poll() for p in self.procs]
             bad = [(k, c) for k, c in enumerate(codes) if c not in (None, 0)]
             if bad:
-                self._log(f"worker 비정상 종료 {bad} -> 전부 종료")
+                self._log(f"worker failed [(rank, exit code)] {bad} -> stopping all")
                 return 1
             if all(c == 0 for c in codes):
                 return 0

@@ -23,7 +23,7 @@ class SharedRunner(Runner):
         # env: skrl 로 감싼 Isaac Lab env (이 rank 의 N 개)
         for part, name in SUPPORTED.items():
             if cfg[part]["class"].lower() != name:
-                raise ValueError(f"멀티 프로세스 학습은 {part}.class = {name} 만 지원: {cfg[part]['class']}")
+                raise ValueError(f"Multi-process training supports only {part}.class = {name}, got {cfg[part]['class']}")
         self.channel = channel
         self.env_check = env.unwrapped.check_nan
         self.info_key = cfg["trainer"]["environment_info"]

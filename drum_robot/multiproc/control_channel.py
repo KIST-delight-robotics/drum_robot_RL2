@@ -19,7 +19,7 @@ class ControlChannel:
     def __init__(self, rank: int, world_size: int, port: int, host: str = "127.0.0.1"):
         leaked = [k for k in SKRL_DIST_ENV if k in os.environ]
         if leaked:
-            raise RuntimeError(f"분산 학습 환경변수가 설정돼 있음 (skrl 자체 분산 학습이 켜짐): {leaked}")
+            raise RuntimeError(f"Distributed env vars are set (would enable skrl's own distributed training): {leaked}")
         self.rank = rank
         self.world_size = world_size
         dist.init_process_group("gloo", init_method=f"tcp://{host}:{port}", rank=rank, world_size=world_size)

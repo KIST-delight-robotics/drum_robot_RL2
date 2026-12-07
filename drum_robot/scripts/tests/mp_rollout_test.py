@@ -38,10 +38,10 @@ if args.mp_rank is None:
     extra = ["--rollouts", str(args.rollouts), "--kill_rank", str(args.kill_rank), "--kill_at", str(args.kill_at), "--headless"]
     code = ProcessLauncher(cfg, python_worker(os.path.abspath(__file__), extra), work).run()
     res = os.path.join(work, "result.txt")
-    print(open(res).read() if os.path.exists(res) else "(결과 없음)")
+    print(open(res).read() if os.path.exists(res) else "(no result)")
     left = subprocess.run(["pgrep", "-u", str(os.getuid()), "-f", f"mp_rank.*{work}"], capture_output=True, text=True).stdout.split()
     mps_left = subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "nvidia-cuda-mps-control"], capture_output=True, text=True).stdout.split()
-    print(f"launcher 종료 코드 {code} | 남은 worker {left} | 남은 MPS 데몬 {mps_left}")
+    print(f"launcher exit code {code} | workers left {left} | MPS daemons left {mps_left}")
     sys.exit(0)
 
 # ---------------- worker ----------------
@@ -121,8 +121,8 @@ def main():
 
     if r == 0:
         open(os.path.join(w.dir, "result.txt"), "w").write(
-            f"{K}x{N}, rollout {wa.rollouts}회: rank 별 구간 지문 불일치 {int(bad)} / {wa.rollouts * K * 3} 비교 "
-            f"(지문 rank0 마지막 {digests.tolist()})")
+            f"{K}x{N}, {wa.rollouts} rollouts: per-rank slice digest mismatches {int(bad)} / {wa.rollouts * K * 3} checks "
+            f"(last digests seen by rank 0 {digests.tolist()})")
     ch.barrier()
     ch.close()
 

@@ -29,7 +29,7 @@ class SharedTensors:
             for k, (shape, dtype) in specs.items():
                 t = self.tensors[k]
                 if tuple(t.shape) != tuple(shape) or t.dtype != dtype or t.device != device:
-                    raise RuntimeError(f"공유 텐서 {k} 불일치: {tuple(t.shape)} {t.dtype} {t.device} (기대 {shape} {dtype} {device})")
+                    raise RuntimeError(f"Shared tensor {k} mismatch: {tuple(t.shape)} {t.dtype} {t.device} (expected {shape} {dtype} {device})")
 
     def __getitem__(self, name: str) -> torch.Tensor:
         return self.tensors[name]

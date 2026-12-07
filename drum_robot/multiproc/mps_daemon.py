@@ -37,14 +37,14 @@ class MpsDaemon:
 
     def start(self):
         if os.path.exists(os.path.join(self.pipe_dir, "control")):
-            raise RuntimeError(f"이 파이프 디렉터리에 MPS 데몬이 이미 있음: {self.pipe_dir}")
+            raise RuntimeError(f"An MPS daemon already exists in this pipe directory: {self.pipe_dir}")
         shutil.rmtree(self.pipe_dir, ignore_errors=True)
         os.makedirs(self.pipe_dir); os.makedirs(self.log_dir, exist_ok=True)
         subprocess.run(["nvidia-cuda-mps-control", "-d"], env=dict(self._env(), CUDA_VISIBLE_DEVICES=str(self.gpu_index)), check=True)
         t = time.time()
         while not os.path.exists(os.path.join(self.pipe_dir, "control")):
             if time.time() - t > 10:
-                raise RuntimeError("MPS 데몬이 뜨지 않음")
+                raise RuntimeError("MPS daemon did not start")
             time.sleep(0.05)
         self.running = True
 

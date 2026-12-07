@@ -38,7 +38,7 @@ class SharedPPO(PPO):
         # env_check: 자기 env 의 NaN 확인 (있으면 예외), info_key: env infos 에서 텐서보드 "Info / 키" 로 기록할 항목
         super().__init__(**kwargs)
         if not isinstance(self.memory, SharedMemory):
-            raise TypeError(f"SharedPPO 메모리는 SharedMemory 여야 함: {type(self.memory)}")
+            raise TypeError(f"SharedPPO memory must be SharedMemory, got {type(self.memory)}")
         self.channel = channel
         self.env_check = env_check
         self.info_key = info_key
@@ -78,7 +78,7 @@ class SharedPPO(PPO):
             shape = (self.memory.memory_size, self.channel.world_size, len(items))
             self._info = SharedTensors(self.channel, {"info": (shape, torch.float32)}, self.device)["info"]
         if list(items) != self._info_names:
-            raise RuntimeError(f"Info 항목이 바뀜: {list(items)} != {self._info_names}")
+            raise RuntimeError(f"Info items changed: {list(items)} != {self._info_names}")
         self._info[i, self.channel.rank].copy_(torch.stack([v.reshape(()) for v in items.values()]))
 
     def record_transition(self, states: torch.Tensor, actions: torch.Tensor, rewards: torch.Tensor, next_states: torch.Tensor,

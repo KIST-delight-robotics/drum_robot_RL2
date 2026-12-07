@@ -93,72 +93,87 @@ class ScoreMatcher:
 
     def step(self, hits: StickHits, steps: torch.Tensor) -> ScoreResult:
         # hits: 이번 정책 스텝의 스틱 타격, steps: (N,) 현재 스텝. 이번 정책 스텝 구간 = (steps - 1, steps]
+        # 음표 후보 시점 k = steps + d (d = -W-1 ~ W, D 개) 를 한꺼번에 계산. 축 순서 (N, D, 손 2, M)
         N, _, M = hits.hit_per_arm.shape
         T, W, dt = self.T, self.max_window, self.step_dt
-        ar = self.env_arange
-        t_arm = hits.hit_time
+        D = 2 * W + 2
+        t_arm = hits.hit_time[:, None]                                                  # (N, 1, 2, M) 손별 타격 시각 [스텝]
         hist_arm, idx_c = hits.wrist_hist, hits.onset_idx
         theta_c = hist_arm.gather(2, idx_c)                                             # (N, 2, M) 접촉 직전 손목 각도
 
-        # ---- 매칭: 같은 드럼 음표 k 의 범위 [k - 앞쪽, k + 뒤쪽] 안 타격 중 담당 손으로 친 것만 맞힘 ----
-        # 범위끼리 맞닿기만 하고 겹치지 않아서 후보는 최대 1개
-        # 범위 안이지만 담당이 아닌 손으로 친 타격 -> 잘못 침 (음표는 남아서 담당 손이 아직 칠 수 있음)
-        inf = torch.full_like(t_arm, float("inf"))
-        matched = torch.zeros((N, M), device=self.device, dtype=torch.bool)
-        duplicate = torch.zeros_like(matched)
-        wrong_arm = torch.zeros_like(matched)
-        time_error = torch.zeros((N, M), device=self.device)
-        matched_speed = torch.zeros((N, M), device=self.device)
-        matched_wrist_vel = torch.zeros((N, M), device=self.device)
-        matched_wrist_drop = torch.zeros((N, M), device=self.device)
-        matched_T = torch.zeros((N, M), device=self.device)
-        remaining = hits.hit_per_arm.clone()                                           # (N, 2, M) 손별로 매칭
-        for d in range(-W - 1, W + 1):                         # 음표 후보 시점 k = steps + d
-            k = steps + d
-            valid = ((k >= 0) & (k < T)).view(N, 1, 1)
-            kc = k.clamp(0, T - 1)
-            kf = kc.float().view(N, 1, 1)
-            in_window = (t_arm >= kf - self.win_early[ar, kc][:, None]) & (t_arm <= kf + self.win_late[ar, kc][:, None])
-            m = remaining & valid & self.target[ar, kc][:, None] & in_window            # (N, 2, M) 이 음표 범위 안 타격
-            owner = self.target_arm[ar, kc][:, None].long()                             # (N, 1, M) 담당 손
-            arm_ok = (owner < 0) | (owner == self.arm_idx)                              # 미배정이면 아무 손
-            ok_hit = (m & arm_ok).any(dim=1)                                            # (N, M) 담당 손으로 침
-            done = self.matched_target[ar, kc]
-            new = ok_hit & ~done                               # 새로 맞힘
-            duplicate |= ok_hit & done                         # 이미 맞힌 음표를 또 침 -> 잘못 침
-            wrong_arm |= (m & ~arm_ok).any(dim=1)              # 담당이 아닌 손으로 침 -> 잘못 침
-            hit_t = torch.where(m & arm_ok, t_arm, inf).amin(dim=1)                     # (N, M) 담당 손 타격 시각
-            self.matched_target[ar, kc] = done | new
-            matched |= new
-            time_error = torch.where(new, (hit_t - kc.float()[:, None]) * dt, time_error)   # +면 늦음 [s]
-            spd = torch.where(m & arm_ok, hits.impact_speed, torch.full_like(hits.impact_speed, -float("inf"))).amax(dim=1)   # (N, M) 담당 손 내려치는 속도
-            matched_speed = torch.where(new, spd, matched_speed)
-            wsp = torch.where(m & arm_ok, hits.wrist_vel, torch.full_like(hits.wrist_vel, -float("inf"))).amax(dim=1)         # (N, M) 담당 손 손목 각속도
-            matched_wrist_vel = torch.where(new, wsp, matched_wrist_vel)
-            # 내려친 폭: 같은 손 음표 간격 T (이번 음표 - 그 손이 직전에 맞힌 음표, 악보 시각) -> T_down 전 각도 - 접촉 직전 각도
-            T_arm = ((kc[:, None] - self.last_note_step).float() * dt).clamp(self.cfg.wrist_T_min_s, self.cfg.wrist_T_max_s)   # (N, 2) [s]
-            T_down = torch.clamp(0.5 * T_arm, max=self.cfg.wrist_down_max_s)                                 # (N, 2) 실기 내려치는 시간 [s]
-            lag = torch.round(T_down / self.dt_phys).long()                                                  # (N, 2) [물리 스텝]
-            drop = hist_arm.gather(2, (idx_c - lag[..., None]).clamp(min=0)) - theta_c                       # (N, 2, M) 내려친 폭 [rad]
-            dsel = torch.where(m & arm_ok, drop, -inf)
-            a_best = dsel.argmax(dim=1, keepdim=True)                                                        # (N, 1, M) 담당 손 (둘 다면 폭 큰 손)
-            matched_wrist_drop = torch.where(new, dsel.gather(1, a_best).squeeze(1), matched_wrist_drop)
-            matched_T = torch.where(new, T_arm[..., None].expand_as(drop).gather(1, a_best).squeeze(1), matched_T)
-            new_arm = (m & arm_ok & new[:, None, :]).any(dim=-1)                                             # (N, 2) 이번에 음표를 새로 맞힌 손
-            self.last_note_step = torch.where(new_arm, kc[:, None], self.last_note_step)
-            remaining &= ~m
-        wrong_hit = remaining.any(dim=1) | duplicate | wrong_arm   # 어떤 범위에도 안 든 타격 + 중복 타격 + 다른 손 타격
+        d_ar = torch.arange(D, device=self.device)
+        k = steps[:, None] + (d_ar - W - 1)                                             # (N, D) 음표 후보 시점
+        valid = (k >= 0) & (k < T)
+        kc = k.clamp(0, T - 1)
+        kf = kc.float()
+        ar = self.env_arange[:, None]                                                   # (N, 1)
+        target = self.target[ar, kc]                                                    # (N, D, M)
+        early, late = self.win_early[ar, kc], self.win_late[ar, kc]
+        owner = self.target_arm[ar, kc][:, :, None].long()                             # (N, D, 1, M) 담당 손
+        done = self.matched_target[ar, kc]                                              # (N, D, M) 이번 스텝 전에 맞힌 음표
 
-        # ---- 놓침: 뒤쪽 범위 끝(k + 뒤쪽)이 이번 정책 스텝 구간 안에 들어온 못 맞힌 음표 ----
-        missed = torch.zeros_like(matched)
-        s_lo = (steps - 1).float().unsqueeze(-1)
-        s_hi = steps.float().unsqueeze(-1)
-        for d in range(-W - 1, 1):
-            k = steps + d
-            valid = (k >= 0).unsqueeze(-1)
-            kc = k.clamp(0, T - 1)
-            end = kc.float().unsqueeze(-1) + self.win_late[ar, kc]
-            missed |= valid & self.target[ar, kc] & ~self.matched_target[ar, kc] & (end > s_lo) & (end <= s_hi)
+        # ---- 매칭: 같은 드럼 음표 k 의 범위 [k - 앞쪽, k + 뒤쪽] 안 타격 중 담당 손으로 친 것만 맞힘 ----
+        # 범위끼리 맞닿기만 하고 겹치지 않음. 맞닿은 경계의 타격은 앞 시점 범위가 가져감 (d 축 누적합)
+        # 범위 안이지만 담당이 아닌 손으로 친 타격 -> 잘못 침 (음표는 남아서 담당 손이 아직 칠 수 있음)
+        in_window = (t_arm >= (kf[..., None] - early)[:, :, None]) & (t_arm <= (kf[..., None] + late)[:, :, None])
+        m_all = hits.hit_per_arm[:, None] & (valid[..., None] & target)[:, :, None] & in_window   # (N, D, 2, M)
+        mi = m_all.to(torch.int32)
+        m = m_all & (mi.cumsum(dim=1) - mi == 0)                                        # 앞 시점 범위에 안 든 타격만
+        arm_ok = (owner < 0) | (owner == self.arm_idx[:, None])                         # 미배정이면 아무 손
+        mo = m & arm_ok                                                                 # 담당 손으로 친 범위 안 타격
+        ok_hit = mo.any(dim=2)                                                          # (N, D, M)
+        new = ok_hit & ~done                                                            # 새로 맞힘
+        duplicate = (ok_hit & done).any(dim=1)                                          # 이미 맞힌 음표를 또 침 -> 잘못 침
+        wrong_arm = (m & ~arm_ok).any(dim=2).any(dim=1)                                 # 담당이 아닌 손으로 침 -> 잘못 침
+        matched = new.any(dim=1)
+        wrong_hit = (hits.hit_per_arm & ~m.any(dim=1)).any(dim=1) | duplicate | wrong_arm   # 어떤 범위에도 안 든 타격 + 중복 + 다른 손
+
+        # 손별 직전 음표: 앞 시점 d' < d 에서 그 손이 새로 맞힌 음표 (kc 는 d 를 따라 커짐 -> 누적 최댓값), 없으면 이번 스텝 전 값
+        new_arm = (mo & new[:, :, None]).any(dim=-1)                                    # (N, D, 2) 이번에 음표를 새로 맞힌 손
+        NONE = -10 ** 9
+        upto = torch.cummax(torch.where(new_arm, kc[..., None], torch.full_like(new_arm, NONE, dtype=torch.long)), dim=1).values
+        before = torch.cat([torch.full_like(upto[:, :1], NONE), upto[:, :-1]], dim=1)  # (N, D, 2) d 직전까지
+        last = torch.where(before > NONE, before, self.last_note_step[:, None])
+        self.last_note_step = torch.where(upto[:, -1] > NONE, upto[:, -1], self.last_note_step)
+
+        # 내려친 폭: 같은 손 음표 간격 T (이번 음표 - 그 손이 직전에 맞힌 음표, 악보 시각) -> T_down 전 각도 - 접촉 직전 각도
+        T_arm = ((kc[..., None] - last).float() * dt).clamp(self.cfg.wrist_T_min_s, self.cfg.wrist_T_max_s)   # (N, D, 2) [s]
+        T_down = torch.clamp(0.5 * T_arm, max=self.cfg.wrist_down_max_s)                                     # 실기 내려치는 시간 [s]
+        lag = torch.round(T_down / self.dt_phys).long()                                                      # [물리 스텝]
+        idx = (idx_c[:, None] - lag[..., None]).clamp(min=0)                                                 # (N, D, 2, M)
+        drop = hist_arm[:, None].expand(-1, D, -1, -1).gather(3, idx) - theta_c[:, None]                     # (N, D, 2, M) 내려친 폭 [rad]
+        inf = float("inf")
+        dsel = torch.where(mo, drop, -inf)
+        a_best = dsel.argmax(dim=2, keepdim=True)                                                            # (N, D, 1, M) 담당 손 (둘 다면 폭 큰 손)
+
+        # 결과 값: 새로 맞힌 마지막 시점 d 의 값 (같은 드럼 음표 둘을 한 스텝에 맞히면 늦은 음표)
+        hit_t = torch.where(mo, t_arm, inf).amin(dim=2)                                                      # (N, D, M) 담당 손 타격 시각
+        spd = torch.where(mo, hits.impact_speed[:, None], -inf).amax(dim=2)                                  # 담당 손 내려치는 속도
+        wsp = torch.where(mo, hits.wrist_vel[:, None], -inf).amax(dim=2)                                     # 담당 손 손목 각속도
+        d_last = torch.where(new, d_ar[None, :, None], -1).amax(dim=1, keepdim=True)                         # (N, 1, M)
+        di = d_last.clamp(min=0)
+        has = d_last[:, 0] >= 0
+
+        def pick(v):                                                                     # (N, D, M) -> (N, M), 맞힌 게 없으면 0
+            return torch.where(has, v.gather(1, di)[:, 0], 0.0)
+        time_error = pick((hit_t - kf[..., None]) * dt)                                 # +면 늦음 [s]
+        matched_speed = pick(spd)
+        matched_wrist_vel = pick(wsp)
+        matched_wrist_drop = pick(dsel.gather(2, a_best)[:, :, 0])
+        matched_T = pick(T_arm[..., None].expand_as(drop).gather(2, a_best)[:, :, 0])
+
+        # 맞힌 음표 표시 (유효한 시점끼리는 k 가 겹치지 않음. 무효 시점은 new = False 라 아무것도 안 바꿈)
+        flat = self.matched_target.view(torch.uint8).view(-1)
+        pos = ((self.env_arange[:, None] * T + kc) * M)[..., None] + torch.arange(M, device=self.device)    # (N, D, M)
+        flat.scatter_reduce_(0, pos.view(-1), new.view(-1).to(torch.uint8), reduce="amax")
+
+        # ---- 놓침: 뒤쪽 범위 끝(k + 뒤쪽)이 이번 정책 스텝 구간 안에 들어온 못 맞힌 음표 (시점 d <= 0) ----
+        E = W + 2
+        kc_m, km = kc[:, :E], k[:, :E]
+        end = kf[:, :E, None] + late[:, :E]
+        s_lo = (steps - 1).float()[:, None, None]
+        s_hi = steps.float()[:, None, None]
+        missed = ((km >= 0)[..., None] & target[:, :E] & ~self.matched_target[ar, kc_m] & (end > s_lo) & (end <= s_hi)).any(dim=1)
 
         return ScoreResult(
             matched=matched,

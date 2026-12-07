@@ -6,8 +6,8 @@
     --drum_thick  북 4개(snare, floor, mid, high) 두께 [m]             (레포 값 0.015)
                   윗면 높이는 그대로 두고 아래로만 두꺼워짐 (심벌 4개는 0.015 그대로)
 덮어쓰는 곳 (레포 값을 바꾸면 전달되는 곳과 같음)
-    cfg.drums_cfg          : contact_offset, 원판 두께(spawn.height), 처음 위치(init_state.pos)
-    env.drum_half_thickness: 리셋 때 원판 위치 계산
+    cfg.drum_scene.drums          : contact_offset, 원판 두께(spawn.height), 처음 위치(init_state.pos)
+    env.drum_rand.half_thickness: 리셋 때 원판 위치 계산
 확인이 끝나면 drum_robot/scripts/tests/ 폴더를 지우면 됨 (환경 코드는 건드리지 않음)
 
 순서 (0은 처음 한 번, 1~2는 창을 닫을 때까지 반복)
@@ -53,14 +53,13 @@ import torch                    # pyright: ignore[reportMissingImports]
 import omni.usd                 # pyright: ignore[reportMissingImports]
 from pxr import Usd, UsdGeom    # pyright: ignore[reportMissingImports]
 
-import drum_robot.tasks.drumrobot.drumrobot_env as drumrobot_env_module
 from drum_robot.tasks.drumrobot.drumrobot_cfg import DrumRobotEnvCfg
 from drum_robot.tasks.drumrobot.drumrobot_env import DrumRobotEnv
-from drum_robot.tasks.drumrobot.components.visualizer import VisualizerCfg
-from drum_robot.tasks.drumrobot.components.specs import Instruments
+from drum_robot.tasks.drumrobot.specs import Instruments
 
 INSTS = Instruments().all
 NAMES = list(INSTS.keys())
+RADIUS = [INSTS[n].radius for n in NAMES]      # 드럼별 헤드 반지름 [m] (specs.Instruments, 드럼 번호 순)
 DRUMS = ("snare", "floor", "mid", "high")      # 두께를 바꾸는 북 (심벌은 그대로)
 STICK_TIP = 0.385                               # 손목 축 -> 팁 거리 [m]
 STICK_RADIUS = 0.0075                           # 스틱 캡슐 반지름 [m]
@@ -69,8 +68,8 @@ SEED = 0
 
 
 def make_env() -> DrumRobotEnv:
-    drumrobot_env_module.VisualizerCfg = lambda: VisualizerCfg(enable_visualization=True)
     cfg = DrumRobotEnvCfg()
+    cfg.visualizer.enable_visualization = True              # 드럼 색·타격 공 표시 켜기
     cfg.scene.num_envs = args_cli.num_envs
     cfg.episode_length_s = 10.0                 # 이 스크립트에서만: 시나리오 도중 자동 리셋 방지 (길면 악보 데이터가 커져 GPU 메모리 부족)
     if args_cli.device is not None:
@@ -78,9 +77,9 @@ def make_env() -> DrumRobotEnv:
     cfg.viewer.eye = (0.9, -1.1, 1.9)
     cfg.viewer.lookat = (0.0, 0.5, 0.6)
 
-    # ---- 덮어쓰기 (레포의 drumrobot_cfg.py:36, 39, 49와 같은 값) ----
-    waist_z = cfg.robot_waist_joint_offset_z
-    for name, obj in cfg.drums_cfg.rigid_objects.items():
+    # ---- 덮어쓰기 (레포의 env/scene.py DrumSceneCfg._drums_cfg 와 같은 값) ----
+    waist_z = cfg.drum_scene.robot_waist_joint_offset_z
+    for name, obj in cfg.drum_scene.drums.rigid_objects.items():
         obj.spawn.collision_props.contact_offset = args_cli.offset
         if name in DRUMS:
             x, y, z = INSTS[name].position
@@ -90,7 +89,7 @@ def make_env() -> DrumRobotEnv:
     env = DrumRobotEnv(cfg)
     # ---- 덮어쓰기 (레포의 drumrobot_env.py:59-60과 같은 값, 리셋 전에) ----
     for name in DRUMS:
-        env.drum_half_thickness[NAMES.index(name)] = args_cli.drum_thick / 2
+        env.drum_rand.half_thickness[NAMES.index(name)] = args_cli.drum_thick / 2
     return env
 
 
@@ -119,7 +118,7 @@ def check_settings(env: DrumRobotEnv):
     # 리셋 뒤 윗면 높이 = env.drum_pos (바꾸기 전과 같은 위치여야 함)
     env.step(torch.zeros((env.num_envs, 9), device=env.device))
     center_z = env.drums.data.object_pos_w[:, :, 2] - env.scene.env_origins[:, None, 2]       # (N, M) 원판 중심
-    top_z = center_z + env.drum_half_thickness[None]
+    top_z = center_z + env.drum_rand.half_thickness[None]
     err = (top_z - env.drum_pos[:, :, 2]).abs().max().item()
     print(f"  리셋 뒤 원판 윗면 높이 - 정해진 윗면 높이: 최대 {err * 1000:.2f} mm (0이면 윗면 위치 그대로)")
 
@@ -127,12 +126,12 @@ def check_settings(env: DrumRobotEnv):
 class Runner:
     def __init__(self, env: DrumRobotEnv):
         self.env = env
-        names = env.robot_interface.get_ctrl_joint_name()
+        names = env.robot_interface.ctrl_joint_names
         self.jw = [names.index("left_wrist"), names.index("right_wrist")]
         self.j_waist = names.index("waist_joint")
         self.dt = env.step_dt
-        self.wrist_scale = env.action_scale_vec[0, self.jw]
-        self.waist_scale = env.action_scale_vec[0, self.j_waist]
+        self.wrist_scale = env.action.scale[0, self.jw]
+        self.waist_scale = env.action.scale[0, self.j_waist]
         self.ar = torch.arange(env.num_envs, device=env.device)
 
     def reset(self, seed: int = SEED):
@@ -155,7 +154,7 @@ class Runner:
 
     def gap(self):
         # 손별 스틱 표면 - 직전 드럼 윗면 [m]
-        tip = self.env.robot_interface.get_body_pos(self.env.robot)
+        tip = self.env.sensing.tip_position()
         top = self.env.drum_pos[self.ar[:, None], self.start_drum(), 2]
         return tip[..., 2] - STICK_RADIUS - top
 
@@ -168,9 +167,9 @@ class Runner:
 
     def over_own_drum(self):
         # 손별 팁이 직전 드럼 원판 위(수평으로 반지름 안)에 있는지
-        tip = self.env.robot_interface.get_body_pos(self.env.robot)
+        tip = self.env.sensing.tip_position()
         dp = self.env.drum_pos[self.ar[:, None], self.start_drum()]
-        return (tip[..., :2] - dp[..., :2]).norm(dim=-1) < self.env.reward_computer.radius[self.start_drum()]
+        return (tip[..., :2] - dp[..., :2]).norm(dim=-1) < torch.tensor(RADIUS, device=self.env.device)[self.start_drum()]
 
 
 class WindowClosed(Exception):
@@ -186,17 +185,17 @@ def scenario_tunnel(r: Runner, round_idx: int, tot: dict, n_trials: int = 4, lif
     for t in range(n_trials):
         r.reset(seed=round_idx * n_trials + t)
         start = r.start_drum()
-        q0 = env.robot_interface.get_joint_pos(env.robot)[:, r.jw].clone()
+        q0 = env.robot_interface.joint_pos()[:, r.jw].clone()
         a = r.zeros()
         for _ in range(20):                                                        # 들기
-            a[:, r.jw] = ((q0 + math.radians(lift_deg) - env.target_q[:, r.jw]) / (r.wrist_scale * r.dt)).clamp(-1, 1)
+            a[:, r.jw] = ((q0 + math.radians(lift_deg) - env.action.target_q[:, r.jw]) / (r.wrist_scale * r.dt)).clamp(-1, 1)
             r.step(a)
         thick = torch.tensor([thickness_of(m) for m in range(len(NAMES))], device=env.device)[start]   # (N, 2)
-        R = env.reward_computer.radius[start]
+        R = torch.tensor(RADIUS, device=env.device)[start]                        # (N, 2) 손별 직전 드럼 반지름
         dp = env.drum_pos[r.ar[:, None], start]                                    # (N, 2, 3) 손별 직전 드럼 윗면 중심
 
         def tip_state():
-            tip = env.robot_interface.get_body_pos(env.robot)
+            tip = env.sensing.tip_position()
             inside = (tip[..., :2] - dp[..., :2]).norm(dim=-1) < R                 # 수평으로 원판 반지름 안
             below = tip[..., 2] - dp[..., 2] < -thick                              # 원판 밑면보다 아래
             return inside, below

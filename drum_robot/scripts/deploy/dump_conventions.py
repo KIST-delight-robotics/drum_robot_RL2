@@ -66,13 +66,13 @@ def main(env_cfg, agent_cfg):
 
     lo = ri.joint_low.flatten().tolist()
     hi = ri.joint_high.flatten().tolist()
-    usd_dir = ri.dir_tensor.flatten().tolist()
+    usd_dir = ri.usd_dir.flatten().tolist()
 
     # ---- 행동 규약 ----
-    z_off = float(env_cfg.robot_waist_joint_offset_z)
-    max_lead = u.max_lead.flatten().tolist()                     # (9,) obs 순서, effort/stiffness
-    action_scale_vec = u.action_scale_vec.flatten().tolist()
-    frozen_names = [resolved[i] for i in u.frozen_ids]
+    z_off = float(env_cfg.drum_scene.robot_waist_joint_offset_z)
+    max_lead = u.action.max_lead.flatten().tolist()                     # (9,) obs 순서, effort/stiffness
+    action_scale_vec = u.action.scale.flatten().tolist()
+    frozen_names = [resolved[i] for i in u.action.frozen_ids]
 
     # ---- 정렬 상수: 어깨 높이 (env 프레임 -> 허리 기준) ----
     al = u.reward_computer.alignment
@@ -81,8 +81,8 @@ def main(env_cfg, agent_cfg):
 
     # ---- 리셋 자세 1회 관측 (실기 solve_fk 대조용) ----
     env.reset()
-    jpos = ri.get_joint_pos(robot).detach().cpu()[0].tolist()
-    tip = ri.get_body_pos(robot).detach().cpu()[0].tolist()                    # (2,3) [왼, 오른] env 프레임
+    jpos = ri.joint_pos().detach().cpu()[0].tolist()
+    tip = u.sensing.tip_position().detach().cpu()[0].tolist()                    # (2,3) [왼, 오른] env 프레임
     wrist_ids = [ri.body_to_idx["left_wrist"], ri.body_to_idx["right_wrist"]]
     wrist = (robot.data.body_pos_w[0, wrist_ids] - u.scene.env_origins[0]).detach().cpu().tolist()
     drum = u.drum_pos.detach().cpu()[0].tolist()                               # (8,3) env 프레임 (노이즈 포함)
@@ -106,7 +106,7 @@ def main(env_cfg, agent_cfg):
         "max_lead_obs_order": max_lead,
         "action_scale_obs_order": action_scale_vec,
         "frozen_joint_names": frozen_names,
-        "frozen_obs_index": [int(i) for i in u.frozen_ids],
+        "frozen_obs_index": [int(i) for i in u.action.frozen_ids],
 
         "shoulder_z_env_frame_m": shoulder_z_env,
         "shoulder_z_waist_frame_m": shoulder_z_waist,

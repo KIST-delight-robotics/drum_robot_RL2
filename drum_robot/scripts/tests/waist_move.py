@@ -1,6 +1,6 @@
 """
 [확인용 임시 스크립트] drum_robot.usd 로봇만 띄워서 허리만 움직여 보기 (GUI)
-학습과 같은 로봇 설정 사용 (drumrobot_cfg.py 의 robot_cfg: USD, Kp/Kd/armature, 물리 7.5 ms), 환경·드럼·정책 없음
+학습과 같은 로봇 설정 사용 (env/scene.py DrumSceneCfg.robot: USD, Kp/Kd/armature, 물리 7.5 ms), 환경·드럼·정책 없음
     시작   : PhysX가 실제로 쓰는 질량·izz 출력 (허리, shoulder_2, elbow) + 허리 Kp / Kd / armature
     움직임 : 허리 목표만 바꿈, 나머지 관절 목표는 0° 고정
              step = 0 -> +amp -> -amp 를 period_s 마다 바꾸며 반복, sine = amp·sin(2π t / period_s)
@@ -47,13 +47,13 @@ def main():
     sim_utils.spawn_ground_plane(prim_path="/World/ground", cfg=sim_utils.GroundPlaneCfg())
     light = sim_utils.DomeLightCfg(intensity=2000.0, color=(0.75, 0.75, 0.75))
     light.func("/World/Light", light)
-    robot = Articulation(env_cfg.robot_cfg.replace(prim_path="/World/Robot"))   # 학습과 같은 USD·액추에이터, 로봇 1대
+    robot = Articulation(env_cfg.drum_scene.robot.replace(prim_path="/World/Robot"))   # 학습과 같은 USD·액추에이터, 로봇 1대
     sim.reset()
 
     # PhysX가 실제로 쓰는 값 (USD 를 읽은 결과)
     masses = robot.root_physx_view.get_masses()[0]          # (링크,)
     inertias = robot.root_physx_view.get_inertias()[0]      # (링크, 9) 3x3 관성 행렬
-    print(f"\n[waist_move] USD: {env_cfg.robot_cfg.spawn.usd_path}")
+    print(f"\n[waist_move] USD: {env_cfg.drum_scene.robot.spawn.usd_path}")
     for name in BODIES:
         b = robot.body_names.index(name)
         print(f"[waist_move] {name:17s} 질량 {masses[b].item():.5f} kg, izz {inertias[b, 8].item():.6g} kg·m²")

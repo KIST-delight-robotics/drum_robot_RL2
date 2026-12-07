@@ -42,7 +42,7 @@ import torch   # pyright: ignore[reportMissingImports]
 
 from drum_robot.tasks.drumrobot.drumrobot_cfg import DrumRobotEnvCfg
 from drum_robot.tasks.drumrobot.drumrobot_env import DrumRobotEnv
-from drum_robot.tasks.drumrobot.components.specs import Instruments
+from drum_robot.tasks.drumrobot.specs import Instruments
 
 cfg = DrumRobotEnvCfg()
 cfg.scene.num_envs = args_cli.num_envs
@@ -81,7 +81,7 @@ def reset_init_pos(env_ids):
 ri.reset_init_pos = reset_init_pos
 
 env.reset()
-N, A = env.num_envs, env.actions.shape[1]
+N, A = env.num_envs, env.action.actions.shape[1]
 pair_of = [pairs[fixed if fixed is not None else i % P] for i in range(N)]
 print(f"[start_pose_view] env {N}개, 노이즈 {'끔' if args_cli.clean else '허리·yaw 5° + 드럼 위치 2 cm'}, 카메라 env {args_cli.env}")
 for i in range(N):
@@ -92,7 +92,7 @@ def report(step: int):
     # 손목 링크(스틱 캡슐 + 손목 캡슐)가 드럼에서 받는 힘 > 1 mN 이면 접촉
     f = torch.stack([env.contact_L.data.force_matrix_w[:, 0].norm(dim=-1),
                      env.contact_R.data.force_matrix_w[:, 0].norm(dim=-1)], dim=1)     # (N, 2, M) [왼손, 오른손]
-    d = env._get_contact_from_tip()                                                    # (N, 2, M) 접촉 지점-스틱 끝 거리 [m]
+    d = env.sensing.contact_from_tip()                                                    # (N, 2, M) 접촉 지점-스틱 끝 거리 [m]
     c = f > 1e-3
     n_env = int(c.any(dim=(1, 2)).sum())
     print(f"[start_pose_view] step {step}: 손목 링크 접촉 env {n_env}/{N}")

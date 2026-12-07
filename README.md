@@ -137,9 +137,21 @@ source/extensions/drum_robot/drum_robot/
 ├── tasks/drumrobot/                         # RL 환경 정의
 │   ├── drumrobot_env.py                     # DirectRLEnv 본체 (오케스트레이터)
 │   ├── drumrobot_cfg.py                     # 환경 cfg
+│   ├── specs.py                             # 드럼·로봇 제원 (env/, components/ 가 함께 씀)
+│   ├── env/                                 # 시뮬레이터(Isaac Lab)에 붙는 부분
+│   │   ├── scene.py                         # 장면 설정·구성 (로봇 USD·액추에이터, 드럼, 접촉 센서)
+│   │   ├── robot_interface.py               # 로봇 관절 읽고 쓰기 (USD 관절각 <-> 로봇 관절각, 관절 제한)
+│   │   ├── motor.py                         # 실기 모터 경로 (관절각 <-> 모터각, 엔코더·명령 해상도, 명령 지연)
+│   │   ├── action.py                        # 행동 -> 누적 관절 목표 (실기 호스트와 같은 식)
+│   │   ├── randomization.py                 # 도메인 랜덤화 (명령 지연 값, 외란 토크, 드럼 재질, 드럼 위치 노이즈)
+│   │   ├── sensing.py                       # 스틱 끝 위치·속도, 접촉 지점, 드럼 접촉력, 자기 충돌
+│   │   ├── substep_record.py                # 물리 스텝별 기록 (HitDetector 입력)
+│   │   ├── observation.py                   # 관측 (노이즈·양자화, 목표 각도, 정규화·묶기)
+│   │   └── visualizer.py                    # 화면 표시 (다음 음표·타격 마커)
 │   ├── agents/
 │   │   └── skrl_ppo_cfg.yaml                # PPO 하이퍼파라미터
-│   └── components/                          # 환경 내부 컴포넌트
+│   └── components/                          # 드럼 연주 규칙 (시뮬레이터를 모름: 악보, 판정, 손 배정, 보상)
+│       ├── note_assigner.py                 # 음표 <-> 손 배정 (스티킹 플래너), 손별 다음 음표, 가상 타격
 │       └── ...
 │
 └── utils/

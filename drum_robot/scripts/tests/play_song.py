@@ -152,7 +152,7 @@ def _apply_compat(cfg):
         kw["align_err"] = kw["align_err"][:, :0]                    # 정렬 오차 칸 빼기
         if COMPAT == "old0":                                        # 관측 수정 전: 쉬는 손의 드럼 칸 = 0
             arm_next = kw["arm_next"].clone()
-            arm_next[..., :-1] *= self.arm_valid[..., None]
+            arm_next[..., :-1] *= self.hands.valid[..., None]
             kw["arm_next"] = arm_next
         return orig_pack(self, **kw)
 
@@ -189,8 +189,7 @@ def _apply_jerk_ref(u):
     al = u.reward_computer.alignment
     al.ref_waist = al.target_waist.clone()                          # θ0_d
     al.ref_from = al.target_waist.clone()                           # θ_from: θ0*가 바뀐 순간의 θ0_d
-    orig_compute, orig_reset, orig_pack = al.compute, al.reset, u._normalize_and_pack_obs
-    j0 = al.j_waist
+    orig_compute, orig_reset, orig_pack = al.compute, al.reset, u.obs_builder.pack
 
     def compute(*args, **kwargs):
         out = orig_compute(*args, **kwargs)
@@ -205,10 +204,10 @@ def _apply_jerk_ref(u):
         al.ref_from[env_ids] = al.target_waist[env_ids]
 
     def pack(**kw):
-        kw["waist_des"] = ((al.ref_waist - u.joint_center[0, j0]) / u.joint_half_range[0, j0])[:, None]   # θ0* 대신 θ0_d (같은 정규화)
+        kw["waist_ref"] = al.ref_waist                                 # θ0* 대신 θ0_d (정규화는 pack 에서)
         return orig_pack(**kw)
 
-    al.compute, al.reset, u._normalize_and_pack_obs = compute, reset, pack
+    al.compute, al.reset, u.obs_builder.pack = compute, reset, pack
 
 
 def _shrink_midi_dataset():
@@ -242,7 +241,7 @@ def _patched_make(*args, **kwargs):
         _apply_compat(kwargs["cfg"])
     if _args.waist_gain:                                             # 재생할 때만 허리 게인 바꿈 (레포 cfg는 그대로)
         kp, kd, arm = (float(x) for x in _args.waist_gain.split(","))
-        acts = kwargs["cfg"].robot_cfg.actuators
+        acts = kwargs["cfg"].drum_scene.robot.actuators
         acts["waist"] = acts["waist"].replace(stiffness=kp, damping=kd, armature=arm)
     env = _make(*args, **kwargs)
     u = env.unwrapped
@@ -252,7 +251,7 @@ def _patched_make(*args, **kwargs):
                   f"armature {u.robot.data.joint_armature[0, jw].item():g}, waist link izz {u.robot.root_physx_view.get_inertias()[0, bw, 8].item():g}")
     print(f"[play_song] 허리: {waist_info}")
     if not FREEZE:
-        u.frozen_ids = []                                            # 관절을 풀고 학습한 모델: 환경의 관절 고정 해제
+        u.action.frozen_ids = []                                            # 관절을 풀고 학습한 모델: 환경의 관절 고정 해제
     T, M, dt = u.episode_length_step, u.drum_pos.shape[1], u.step_dt
 
     # 곡 -> 시뮬 악보 (T, M): 리셋 때 무작위 악보 대신 이 곡

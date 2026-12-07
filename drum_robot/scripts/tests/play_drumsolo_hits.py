@@ -35,7 +35,7 @@ NAN = float("nan")
 class HitAlignRecorder(align_record.AlignRecorder):
     def __init__(self, env, *args, **kwargs):
         super().__init__(env, *args, **kwargs)
-        arm, body = env.cfg.self_contact_arm, env.cfg.self_contact_body
+        arm, body = env.cfg.drum_scene.self_contact_arm, env.cfg.drum_scene.self_contact_body
         self.self_arm = arm                                                 # 자기 충돌 센서 팔 부위 8개 (env.self_contacts 순서)
         self.self_filt = [[b for b in body + arm if b != a] for a in arm]  # 센서마다 상대 부위 11개 (env._setup_scene 과 같은 순서)
         self._hit_reset()

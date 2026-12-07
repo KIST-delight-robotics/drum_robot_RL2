@@ -41,20 +41,16 @@ import time
 
 import torch                    # pyright: ignore[reportMissingImports]
 
-import drum_robot.tasks.drumrobot.drumrobot_env as drumrobot_env_module
 from drum_robot.tasks.drumrobot.drumrobot_cfg import DrumRobotEnvCfg
 from drum_robot.tasks.drumrobot.drumrobot_env import DrumRobotEnv
-from drum_robot.tasks.drumrobot.components.visualizer import VisualizerCfg
-from drum_robot.tasks.drumrobot.components.specs import Instruments
+from drum_robot.tasks.drumrobot.specs import Instruments
 
 NAMES = list(Instruments().all.keys())
 
 
 def make_env() -> DrumRobotEnv:
-    # 드럼 색 표시 켜기 (환경 생성 때 VisualizerCfg()를 부르므로 이 스크립트에서만 바꿔치기)
-    drumrobot_env_module.VisualizerCfg = lambda: VisualizerCfg(enable_visualization=True)
-
     cfg = DrumRobotEnvCfg()
+    cfg.visualizer.enable_visualization = True              # 드럼 색·타격 공 표시 켜기
     cfg.scene.num_envs = 1
     if args_cli.device is not None:
         cfg.sim.device = args_cli.device
@@ -66,10 +62,10 @@ def make_env() -> DrumRobotEnv:
 def use_absolute_joint_targets(env: DrumRobotEnv):
     # 테스트에서만: 행동 = 절대 목표각 (로봇 좌표계, ctrl 관절 순서)
     def _pre_physics_step(actions):
-        env.actions = actions.clone()
-        env.target_joint_pos = env.robot_interface.clip_and_convert(actions)
+        env.action.actions = actions.clone()
+        env.target_joint_pos = env.robot_interface.to_usd_target(actions)
         env._substep = 0                                    # 환경의 원래 함수가 하던 물리 스텝별 접촉 지점 기록 초기화
-        env.contact_from_tip.fill_(float("nan"))
+        env.substep_record.begin()
     env._pre_physics_step = _pre_physics_step
 
 
@@ -104,14 +100,14 @@ def main():
     print(f"[align] 모드 = {args_cli.mode}")
     for ep in range(args_cli.episodes):
         env.reset()
-        q_hold = env.robot_interface.get_joint_pos(env.robot).clone()
+        q_hold = env.robot_interface.joint_pos().clone()
         print(f"\n[align] 에피소드 {ep + 1}: 시작 자세 왼손 {NAMES[ar.prev_drum[0, 0]]}, 오른손 {NAMES[ar.prev_drum[0, 1]]}")
         print("   시각         다음 타격 (남은 시간)  ->  배정 오른손 / 왼손   목표 허리  실제 허리  yaw 오차    보상")
 
         prev_target = None
         for k in range(env.episode_length_step - 2):
             # 관절 명령: follow면 허리·어깨 yaw를 보상의 정답 각도로, 나머지는 시작 자세
-            q = env.robot_interface.get_joint_pos(env.robot)
+            q = env.robot_interface.joint_pos()
             q_des = q_hold.clone()
             if args_cli.mode == "follow":
                 th1, th2 = yaw_targets(env, q[:, jw])
@@ -129,7 +125,7 @@ def main():
             target = (ar.target_r[0].item(), ar.target_l[0].item())
             if target != prev_target or k % round(0.25 / dt) == 0:
                 log = last["log"]
-                q0 = env.robot_interface.get_joint_pos(env.robot)[0, jw].item()
+                q0 = env.robot_interface.joint_pos()[0, jw].item()
                 next_str = f"{'+'.join(drums) if drums else '(1초 안에 없음)'} ({t_next:.2f}s)"
                 mark = "  <- 목표 바뀜" if target != prev_target and prev_target is not None else ""
                 print(f"  {k * dt:5.2f}s  {next_str:>24s}  ->  {NAMES[target[0]]:>7s} / {NAMES[target[1]]:<7s}  "

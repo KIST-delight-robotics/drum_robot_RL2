@@ -9,7 +9,7 @@
     arm_next (1,2,9)  waist_des (1,1)  waist_vel_des (1,1)  yaw_des (1,2)  yaw_vel_des (1,2)  last_action (1,9)
 출력: action_mean (1,9)
 
-정규화 (drumrobot_env.py::_normalize_and_pack_obs 와 동일)
+정규화 (env/observation.py::ObservationBuilder.pack 과 동일)
     joint_pos : (q - center)/half_range, clamp ±1.5
     joint_vel : /joint_vel_scale, clamp ±10
     lead      : /max_lead                      (max_lead = effort_limit / stiffness, 관절별)
@@ -56,13 +56,15 @@ import torch.nn as nn
 HERE = Path(__file__).resolve()
 TASK_DIR = HERE.parents[2] / "tasks" / "drumrobot"          # drum_robot/tasks/drumrobot
 COMP_DIR = TASK_DIR / "components"
-SPECS_PY = COMP_DIR / "specs.py"
+SPECS_PY = TASK_DIR / "specs.py"
 REWARD_PY = COMP_DIR / "reward.py"
 PLANNER_PY = COMP_DIR / "sticking_planner.py"
 RDS_PY = COMP_DIR / "robotic_drum_score.py"
 HITDET_PY = COMP_DIR / "hit_detector.py"
+NOTE_PY = COMP_DIR / "note_assigner.py"
 INIT_PY = COMP_DIR / "robot_initializer.py"
 ENV_PY = TASK_DIR / "drumrobot_env.py"
+ENV_PARTS_PY = sorted((TASK_DIR / "env").glob("*.py"))      # 시뮬레이터 쪽 처리 (관측·행동 규약 포함)
 ENV_CFG_PY = TASK_DIR / "drumrobot_cfg.py"
 
 OBS_DIM = 90
@@ -84,7 +86,7 @@ INPUT_SHAPES = {
 }
 OUTPUT_NAMES = ["action_mean"]
 
-# obs_90 안의 구간 시작 인덱스 (env _normalize_and_pack_obs 의 cat 순서)
+# obs_90 안의 구간 시작 인덱스 (env/observation.py ObservationBuilder.pack 의 cat 순서)
 OFF_JP, OFF_JV, OFF_LEAD = 0, 9, 18
 OFF_TIP, OFF_DRUM = 27, 33
 OFF_ARM, OFF_WD = 57, 75
@@ -150,6 +152,25 @@ def load_run_params(run_dir: Path) -> dict:
     return yaml.load(path.read_text(encoding="utf-8"), Loader=Loader)
 
 
+def run_value(run: dict, path: str | tuple[str, ...], old_key: str | None = None, default=None):
+    """런 env.yaml 값. path = 지금 구조 (예: "action.scale"), 옮겨진 키는 (지금 경로, 예전 경로, ...) 순서로 찾는다.
+    2026-12-07 이전 런은 행동·관측 설정이 최상위에 평평하게 있음 -> old_key (예: "action_scale") 로 읽는다."""
+    for p in (path,) if isinstance(path, str) else path:
+        node = run
+        for k in p.split("."):
+            if not isinstance(node, dict) or k not in node:
+                node = None
+                break
+            node = node[k]
+        if node is not None:
+            return node
+    if old_key is not None and old_key in run:
+        return run[old_key]
+    if default is not None:
+        return default
+    raise RuntimeError(f"런 env.yaml 에 '{path}'" + (f" / '{old_key}'" if old_key else "") + " 가 없습니다")
+
+
 def run_start_time(run_dir: Path) -> float:
     import datetime as dt
     m = re.match(r"(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})-(\d{2})", run_dir.name)
@@ -189,7 +210,7 @@ def build_constants(conv: dict, run: dict) -> dict:
     if (lo - conv_lo).abs().max() > 1e-6 or (hi - conv_hi).abs().max() > 1e-6:
         raise RuntimeError("specs.joint_limit 과 conventions 의 관절 한계가 다릅니다 (소스가 학습 뒤 바뀌었나)")
     joint_center = 0.5 * (lo + hi)
-    joint_half_range = 0.5 * (hi - lo) + 1e-6           # env _init_obs 와 동일
+    joint_half_range = 0.5 * (hi - lo) + 1e-6           # env/observation.py ObservationBuilder 와 동일
 
     # ---- 드럼: Instruments.all 의 dict 순서 = 드럼 인덱스 (env 와 같은 규약) ----
     drum_names = list(instruments.all.keys())
@@ -200,21 +221,21 @@ def build_constants(conv: dict, run: dict) -> dict:
     drum_min = drum_pos.min(dim=0).values
     drum_max = drum_pos.max(dim=0).values
     drum_center = 0.5 * (drum_min + drum_max)
-    drum_half_range = 0.5 * (drum_max - drum_min) + 1e-6   # env _init_obs 와 동일 (오프셋 없음)
+    drum_half_range = 0.5 * (drum_max - drum_min) + 1e-6   # env/observation.py ObservationBuilder 와 동일 (오프셋 없음)
 
     # ---- z 프레임: env 는 drum_pos/tip_pos 의 z 에 이 값을 더한 채로 정규화한다 ----
-    z_off = float(run["robot_waist_joint_offset_z"])
+    z_off = float(run_value(run, "drum_scene.robot_waist_joint_offset_z", "robot_waist_joint_offset_z"))
     if abs(z_off - float(conv["reset_pose_probe"]["robot_waist_joint_offset_z"])) > 1e-9:
         raise RuntimeError("robot_waist_joint_offset_z 가 런과 conventions 에서 다릅니다")
 
     # ---- 런이 기록한 값 ----
-    joint_vel_scale = float(run["joint_vel_scale"])
-    action_scale = float(run["action_scale"])
-    wrist_action_scale = float(run["wrist_action_scale"])
+    joint_vel_scale = float(run_value(run, "observation.joint_vel_scale", "joint_vel_scale"))
+    action_scale = float(run_value(run, "action.scale", "action_scale"))
+    wrist_action_scale = float(run_value(run, "action.wrist_scale", "wrist_action_scale"))
     decimation = int(run["decimation"])
     sim_dt = float(run["sim"]["dt"])
     train_step_dt = sim_dt * decimation
-    acts = run["robot_cfg"]["actuators"]
+    acts = run_value(run, "drum_scene.robot", "robot_cfg")["actuators"]
     gains = {k: {"stiffness": float(v["stiffness"]), "damping": float(v["damping"]),
                  "effort_limit_sim": float(v["effort_limit_sim"])} for k, v in acts.items()}
 
@@ -288,8 +309,8 @@ def build_constants(conv: dict, run: dict) -> dict:
         action_scale=action_scale, wrist_action_scale=wrist_action_scale,
         decimation=decimation, sim_dt=sim_dt, train_step_dt=train_step_dt,
         gains=gains,
-        action_delay_steps_min=int(run.get("action_delay_steps_min", 0)),
-        action_delay_steps_max=int(run.get("action_delay_steps_max", 0)),
+        action_delay_steps_min=int(run_value(run, ("randomization.delay_steps_min", "motors.delay_steps_min", "action.delay_steps_min"), "action_delay_steps_min", default=0)),
+        action_delay_steps_max=int(run_value(run, ("randomization.delay_steps_max", "motors.delay_steps_max", "action.delay_steps_max"), "action_delay_steps_max", default=0)),
         planner=planner_cfg,
         align=align,
         max_lookahead_s=max_lookahead_s, max_lookahead_step=max_lookahead_step,
@@ -450,7 +471,7 @@ def main() -> int:
     if int(run.get("observation_space", 0) if isinstance(run.get("observation_space"), int) else 0) not in (0, OBS_DIM):
         print(f"      !! 런의 observation_space 가 {OBS_DIM} 이 아닙니다: {run.get('observation_space')}")
 
-    drift = warn_source_drift(run_dir, [SPECS_PY, REWARD_PY, PLANNER_PY, RDS_PY, HITDET_PY, INIT_PY, ENV_PY, ENV_CFG_PY])
+    drift = warn_source_drift(run_dir, [SPECS_PY, REWARD_PY, PLANNER_PY, RDS_PY, HITDET_PY, NOTE_PY, INIT_PY, ENV_PY, *ENV_PARTS_PY, ENV_CFG_PY])
     if drift:
         print(f"      !! 경고 — 런 시작 이후 수정된 소스: {', '.join(drift)}")
         print(f"         이 파일에서 읽는 상수가 체크포인트와 어긋날 수 있습니다.")
@@ -580,7 +601,7 @@ def main() -> int:
         "joint_limit_low_rad": lst(c["joint_low"]),
         "joint_limit_high_rad": lst(c["joint_high"]),
 
-        # ===== 행동 -> 관절 목표 (drumrobot_env.py _pre_physics_step) =====
+        # ===== 행동 -> 관절 목표 (env/action.py JointTargetAction.process, env/motor.py command_pos) =====
         #   target += clamp(a,-1,1) * scale * policy_dt     (frozen 관절은 a = 0)
         #   target  = clamp(target, q_now - max_lead, q_now + max_lead)
         #   target  = clamp(target, joint_low, joint_high)

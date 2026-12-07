@@ -17,7 +17,7 @@
     θ0 = 허리, θ1 = 오른 어깨 yaw, θ2 = 왼 어깨 yaw
     큰 칸 (각도) [deg]
         desired    (검정 점선) : 정렬 보상이 계산한 목표 θ0*, θ1*, θ2*
-        RL_desired (주황 실선) : 정책이 명령한 관절 목표 (env.target_q, 예전 CSV에는 없음)
+        RL_desired (주황 실선) : 정책이 명령한 관절 목표 (env.action.target_q, 예전 CSV에는 없음)
         output     (초록 실선) : 실제 관절 각도 (피드백)
     큰 칸 (각속도) [rad/s] = 각도 차이 / 스텝 시간
         RL_desired (주황) : 정책 명령의 속도 = 행동 × 13 rad/s (행동 1 = 13 rad/s),  output (초록) : 실제 각속도

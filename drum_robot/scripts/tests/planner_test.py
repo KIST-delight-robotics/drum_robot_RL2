@@ -57,11 +57,9 @@ import isaaclab.sim as sim_utils                                # pyright: ignor
 from isaaclab.markers import VisualizationMarkers, VisualizationMarkersCfg   # pyright: ignore[reportMissingImports]
 from isaaclab.utils import math as math_utils                   # pyright: ignore[reportMissingImports]
 
-import drum_robot.tasks.drumrobot.drumrobot_env as drumrobot_env_module
 from drum_robot.tasks.drumrobot.drumrobot_cfg import DrumRobotEnvCfg
 from drum_robot.tasks.drumrobot.drumrobot_env import DrumRobotEnv
-from drum_robot.tasks.drumrobot.components.visualizer import VisualizerCfg
-from drum_robot.tasks.drumrobot.components.specs import Instruments, RobotSpec
+from drum_robot.tasks.drumrobot.specs import Instruments, RobotSpec
 from drum_robot.tasks.drumrobot.components.ik_solver import IKSolver
 from drum_robot.tasks.drumrobot.components.sticking_planner import StickingPlanner, StickingPlannerCfg
 
@@ -99,9 +97,8 @@ class WindowClosed(Exception):
 
 
 def make_env() -> DrumRobotEnv:
-    # 드럼 색·타격 공 표시 켜기 (환경 생성 때 VisualizerCfg()를 부르므로 이 스크립트에서만 바꿔치기)
-    drumrobot_env_module.VisualizerCfg = lambda: VisualizerCfg(enable_visualization=True)
     cfg = DrumRobotEnvCfg()
+    cfg.visualizer.enable_visualization = True              # 드럼 색·타격 공 표시 켜기
     cfg.scene.num_envs = args_cli.num_envs
     if args_cli.device is not None:
         cfg.sim.device = args_cli.device
@@ -121,14 +118,14 @@ class Drummer:
         self.env = env
         self.N, self.dev, self.dt = env.num_envs, env.device, env.step_dt
         self.ar = torch.arange(self.N, device=self.dev)
-        names = env.robot_interface.get_ctrl_joint_name()
+        names = env.robot_interface.ctrl_joint_names
         spec = RobotSpec()
         self.ik_to_ctrl = torch.tensor([spec.joint_name_to_ik_result_idx[n] for n in names], device=self.dev)
         self.j_waist = names.index("waist_joint")
         self.j_wrist = [names.index("left_wrist"), names.index("right_wrist")]
         self.j_elbow = [names.index("left_elbow"), names.index("right_elbow")]
         self.ik = IKSolver(self.dev)
-        self.waist_z = env.cfg.robot_waist_joint_offset_z      # env 좌표 z - 이 값 = IK 좌표 z (허리 관절 원점)
+        self.waist_z = env.cfg.drum_scene.robot_waist_joint_offset_z      # env 좌표 z - 이 값 = IK 좌표 z (허리 관절 원점)
         self.hit_off = torch.tensor([[-SIDE_X, 0.0, HIT_HEIGHT], [SIDE_X, 0.0, HIT_HEIGHT]], device=self.dev)   # (2, 3) 손별 타격 지점 (드럼 윗면 중심 기준)
         self.wrist0 = math.radians(args_cli.wrist_deg)
         self.lead = args_cli.lead_ms / 1000.0
@@ -159,10 +156,10 @@ class Drummer:
 
         # 행동 처리 = 절대 관절 각도 (이 스크립트 안에서만)
         def pre(q_des):
-            env.actions = q_des.clone()
-            env.target_joint_pos = env.robot_interface.clip_and_convert(q_des)
+            env.action.actions = q_des.clone()
+            env.target_joint_pos = env.robot_interface.to_usd_target(q_des)
             env._substep = 0                                    # 환경의 원래 함수가 하던 물리 스텝별 접촉 지점 기록 초기화
-            env.contact_from_tip.fill_(float("nan"))
+            env.substep_record.begin()
         env._pre_physics_step = pre
 
         # 배정 표시 공 (왼팔 파랑, 오른팔 초록)
@@ -217,7 +214,7 @@ class Drummer:
         self.last_note_step = torch.full((self.N, 2), -10000, dtype=torch.long, device=self.dev)
         self.last_hit_step = torch.full((self.N, 2), -10000, dtype=torch.long, device=self.dev)
         self.ik_fail_step = torch.full((self.N,), -10000, dtype=torch.long, device=self.dev)   # 마지막 IK 실패 스텝
-        q0 = env.robot_interface.get_joint_pos(env.robot)
+        q0 = env.robot_interface.joint_pos()
         self.waist = q0[:, self.j_waist].clone()
         self.q_base = q0.clone()
 
@@ -283,7 +280,7 @@ class Drummer:
 
         # 1) 손 배정 (sticking_planner 그대로)
         next_hits = env.rds.get_next_hits(steps)
-        tip = env.robot_interface.get_body_pos(env.robot)
+        tip = env.sensing.tip_position()
         out = self.planner.schedule(steps, next_hits, tip, self.tip_velocity(), env.drum_pos, self.last_hit_step)
         ev_arm, ev_off = out[5], out[6]
         nd, nt = self.next_notes(ev_arm, ev_off, steps)
@@ -467,7 +464,7 @@ def main():
                             parts.append(f"{name} -> {NAMES[int(nd[0, a])]:<7s} ({(int(nt[0, a]) - s0) * dt:4.2f}s)")
                         else:
                             parts.append(f"{name} -> (배정 없음)    ")
-                    q = env.robot_interface.get_joint_pos(env.robot)[0, drummer.j_waist]
+                    q = env.robot_interface.joint_pos()[0, drummer.j_waist]
                     hit = r.hit_per_arm[0]
                     hit_s = ", ".join(f"{'왼' if a == 0 else '오'} {NAMES[m]}" for a, m in hit.nonzero().tolist())
                     print(f"  {s0 * dt:5.2f}s | {' | '.join(parts)} | 허리 목표 {math.degrees(float(drummer.waist[0])):+6.1f}° "

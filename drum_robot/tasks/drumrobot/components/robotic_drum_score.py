@@ -12,7 +12,7 @@ from pathlib import Path
 import random
 import time
 
-from .specs import EnvRuntimeSpec, Instruments 
+from ..specs import EnvRuntimeSpec, Instruments 
 
 GENERAL_MIDI_PERCUSSION_KEY_MAP = {
     35: "Acoustic Bass Drum",
@@ -82,13 +82,12 @@ class RDSCfg:
         "Tom(26)": 3,   # 확인 필요
     })
 
-    pedal_instruments: set = field(default_factory=lambda: {
-        # 페달로 타격하는 경우 예외 처리
+    pedal_instruments: tuple = (    # 페달로 타격하는 경우 예외 처리 (tuple: env cfg 에 끼워 hydra 로 다루려면 set 은 안 됨)
         "Acoustic Bass Drum",
         "Bass Drum 1",
         "Pedal Hi-Hat",
         "58",   # 뭔지 모르겠음
-    })
+    )
 
     # 타격 관측
     max_lookahead_s: float = 1.0    # 최대 관측 범위 (초)

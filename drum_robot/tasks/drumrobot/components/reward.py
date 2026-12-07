@@ -3,7 +3,7 @@
 
 정렬    w_align × (허리·어깨 yaw 정렬)
         손별 목표 드럼 = 스티킹 플래너가 배정한 그 손의 다음 음표 (배정 없으면 그 손이 직전에 친 드럼)
-        직전 드럼은 가상 타격(음표 시각에 담당 손이 쳤다고 간주)으로 갱신 (drumrobot_env._virtual_hits)
+        직전 드럼은 가상 타격(음표 시각에 담당 손이 쳤다고 간주)으로 갱신 (NoteAssigner.virtual_hits)
         목표 허리 = (두 팔이 드럼을 향할 수 있음 ∩ 두 손 다 d ≤ d_th) 인 허리 중 식 (6) L 최소
                     단, 이전 목표 허리가 새 쌍에서도 교집합 안이면 바꾸지 않고 유지
 행동 변화 (모든 관절)
@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
                 # 실제 패키지 누락이 아니라 Isaac Sim이 런타임에서 import path를 추가하는 구조 때문
 import torch    # pyright: ignore[reportMissingImports]
 
-from .specs import EnvRuntimeSpec, Instruments, RobotSpec
+from ..specs import EnvRuntimeSpec, Instruments, RobotSpec
 from .hit_detector import HitResult
 
 

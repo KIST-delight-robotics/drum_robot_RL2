@@ -3,7 +3,7 @@
 
 기록 (θ0 허리, θ1 오른 어깨 yaw, θ2 왼 어깨 yaw)
     desired    : 정렬 보상의 목표 (허리 = 쌍 표, 어깨 yaw = 같은 식으로 다시 계산: θ1* = atan2(y_R - l·sin θ0*, x_R - l·cos θ0*) - θ0*, 왼쪽은 부호 반대. 보상과 같이 목표 허리 θ0* 기준)
-    RL_desired : 정책이 명령한 관절 목표 env.target_q (행동 = 목표 속도를 누적, 실제 ± max_lead 안으로 자름)
+    RL_desired : 정책이 명령한 관절 목표 env.action.target_q (행동 = 목표 속도를 누적, 실제 ± max_lead 안으로 자름)
     output     : 실제 관절 각도
     + 손별 다음 음표(드럼, 남은 시간), 이번 스텝 가상 타격
     + 보상 항 (스텝당, env가 계산한 값 그대로): rew_align, rew_act_rate, rew_vel, vel_gate (속도 벌 켜짐 1 / 꺼짐 0)
@@ -22,7 +22,7 @@ class AlignRecorder:
     def __init__(self, env, print_s: float = 0.25, on_episode_end=None, on_step=None, tag: str = "play_align"):
         # on_episode_end(rows): 리셋을 만나면 직전 에피소드 기록을 넘김
         # on_step(step, rows) : 매 스텝 기록 뒤 호출 (주기 저장, 곡 끝 종료 등)
-        from drum_robot.tasks.drumrobot.components.specs import Instruments
+        from drum_robot.tasks.drumrobot.specs import Instruments
 
         self.env = env
         self.al = env.reward_computer.alignment
@@ -70,7 +70,7 @@ class AlignRecorder:
                 self.on_episode_end(rows)
         self.prev_step = step
 
-        q = env.robot_interface.get_joint_pos(env.robot)[0]
+        q = env.robot_interface.joint_pos()[0]
         q0, q1, q2 = q[al.j_waist].item(), q[al.j_r].item(), q[al.j_l].item()
         pR = env.drum_pos[0, al.target_r[0], :2].tolist()
         pL = env.drum_pos[0, al.target_l[0], :2].tolist()
@@ -82,13 +82,13 @@ class AlignRecorder:
         waist_tgt = self._near(w, q0)
         ref = getattr(al, "ref_waist", None)
         waist_ref = self._near(ref[0].item(), q0) if ref is not None else float("nan")
-        cmd = env.target_q[0]                                                # 정책이 명령한 관절 목표 (RL)
+        cmd = env.action.target_q[0]                                                # 정책이 명령한 관절 목표 (RL)
         c0, c1, c2 = cmd[al.j_waist].item(), cmd[al.j_r].item(), cmd[al.j_l].item()
 
-        valid = env.arm_valid[0].tolist()
-        drum = env.arm_drum[0].tolist()
-        t_s = (env.arm_t[0] * self.horizon_s).tolist()
-        hit = env._virtual_hits()[0].any(dim=-1).tolist()                 # [왼손, 오른손] 이번 스텝 가상 타격
+        valid = env.hands.valid[0].tolist()
+        drum = env.hands.drum[0].tolist()
+        t_s = (env.hands.t[0] * self.horizon_s).tolist()
+        hit = env.hands.virtual_hits(env.hit_detector, env.steps)[0].any(dim=-1).tolist()                 # [왼손, 오른손] 이번 스텝 가상 타격
         rew = [self.rew_log[k][0].item() if k in self.rew_log else float("nan") for k in REW_KEYS]   # env 0번 보상 항 (없는 키는 nan)
         for k, v in self.rew_log.items():                                    # env 0번 에피소드 합
             if k.startswith(("rew_", "n_")) or k.endswith("_matched_sum"):

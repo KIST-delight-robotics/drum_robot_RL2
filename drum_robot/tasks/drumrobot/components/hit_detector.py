@@ -8,7 +8,7 @@ from dataclasses import dataclass
                 # 실제 패키지 누락이 아니라 Isaac Sim이 런타임에서 import path를 추가하는 구조 때문
 import torch    # pyright: ignore[reportMissingImports]
 
-from .specs import EnvRuntimeSpec, Instruments, RobotSpec
+from ..specs import EnvRuntimeSpec, Instruments, RobotSpec
 
 @dataclass
 class HitDetectorCfg:
@@ -113,6 +113,15 @@ class HitDetector:
         m = torch.arange(M, device=self.device).view(1, 1, M).expand(N, K, M)
         cur = self.target_arm[n, s, m]
         self.target_arm[n, s, m] = torch.where(ev_arm >= 0, ev_arm, cur)                # 배정된 드럼만 갱신
+
+    def notes_at(self, steps: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        # 스텝 steps (N,) 의 악보 음표 (N, M) bool, 담당 손 (N, M) long (0 왼손, 1 오른손, -1 미배정). 에피소드 끝을 넘으면 마지막 스텝
+        s = steps.clamp(max=self.target.shape[1] - 1)
+        return self.target[self.env_arange, s], self.target_arm[self.env_arange, s].long()
+
+    def is_matched(self, note_step: torch.Tensor, drum: torch.Tensor) -> torch.Tensor:
+        # 음표 (스텝 note_step, 드럼 drum) 를 이미 맞혔는지. note_step, drum: (N, A) -> (N, A) bool
+        return self.matched_target[self.env_arange[:, None], note_step, drum]
 
     # def step(self, contact_force: torch.Tensor, contact_from_tip: torch.Tensor, steps: torch.Tensor) -> HitResult:
     def step(self, contact_force: torch.Tensor, contact_from_tip: torch.Tensor, steps: torch.Tensor,

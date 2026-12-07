@@ -11,7 +11,7 @@
 덤프 (스텝별, 모두 env 0번)
   입력  : joint_pos/joint_vel (실기 모터 id 순서), t_score
   raw   : 그래프 입력 11버퍼 + next_hits(플래너 입력, golden_check 가 주입). 위치는 허리 기준(z 에서 z_offset 을 뺀 값) = C++ 이 만들어야 하는 값
-          last_action 은 env.actions (직전 행동, clamp·frozen 0 적용 후. 리셋 직후 0)
+          last_action 은 env.action.actions (직전 행동, clamp·frozen 0 적용 후. 리셋 직후 0)
   obs   : env 가 반환한 정규화 obs 90 (그래프 검증용, raw 와 같은 시점)
   act   : ONNX 출력 (sim 을 이걸로 굴렸다)
   state : target_q(누적 목표), 플래너 ev_arm/ev_off, 정렬 target_l/r/waist, prev_drum, arm_drum/t/valid, last_hit_step, virtual_hit
@@ -125,9 +125,8 @@ def main(env_cfg, agent_cfg):
     env_cfg.seed = args_cli.seed
     env_cfg.episode_length_s = song_len                  # 악보·판정 표·플래너 버퍼가 이 길이로 만들어짐
     # 제어 지연 DR 끄기 (2026-10-26 17:11 에 env 에 추가된 기능. 골든은 결정적이어야 하고, 15-18-20 런은 지연 없이 학습됨)
-    if hasattr(env_cfg, "action_delay_steps_max"):
-        env_cfg.action_delay_steps_min = 0
-        env_cfg.action_delay_steps_max = 0
+    env_cfg.randomization.delay_steps_min = 0
+    env_cfg.randomization.delay_steps_max = 0
 
     env = gym.make(args_cli.task, cfg=env_cfg, render_mode=None)
     u = env.unwrapped
@@ -135,7 +134,7 @@ def main(env_cfg, agent_cfg):
     al = u.reward_computer.alignment
     T, M, dt = u.episode_length_step, u.drum_pos.shape[1], float(u.step_dt)
     L, K = int(u.rds.env.max_lookahead_step), int(u.rds.cfg.num_hits)
-    z_off = float(env_cfg.robot_waist_joint_offset_z)
+    z_off = float(env_cfg.drum_scene.robot_waist_joint_offset_z)
     drum_names = list(u.instruments.all.keys())
 
     # ---- 곡 -> 시뮬 악보 (T, M): 리셋 때 무작위 악보 대신 이 곡 ----
@@ -158,14 +157,14 @@ def main(env_cfg, agent_cfg):
 
     # ---- 플래너 출력 가로채기 (env 는 지역변수로만 쓴다) ----
     plan_box = {}
-    orig_schedule = u.planner.schedule
+    orig_schedule = u.hands.planner.schedule
     def schedule(*a, **kw):
         out = orig_schedule(*a, **kw)
         plan_box["ev_arm"] = out[5].clone()
         plan_box["ev_off"] = out[6].clone()
         plan_box["total"] = out[7]["total"].clone()
         return out
-    u.planner.schedule = schedule
+    u.hands.planner.schedule = schedule
 
     sess = ort.InferenceSession(args_cli.onnx, providers=["CPUExecutionProvider"])
     print(f"[dump_golden] ONNX: {args_cli.onnx}")
@@ -173,7 +172,7 @@ def main(env_cfg, agent_cfg):
     motor_by_obs = [int(name_to_motor[n]) for n in ri.ctrl_joint_names]
 
     obs_dict, _ = env.reset()
-    start_q = f(ri.get_joint_pos(u.robot))
+    start_q = f(ri.joint_pos())
     drum_used = u.drum_pos[0].clone()                    # (M,3) env 프레임
     steps = []
     n_steps = T - 1 if args_cli.max_steps <= 0 else min(args_cli.max_steps, T - 1)
@@ -181,38 +180,35 @@ def main(env_cfg, agent_cfg):
 
     for i in range(n_steps):
         # ---- 이 시점의 원시 버퍼 (방금 반환된 obs 와 같은 시점) ----
-        joint_pos = ri.get_joint_pos(u.robot)
-        joint_vel = ri.get_joint_vel(u.robot)
+        joint_pos = ri.joint_pos()
+        joint_vel = ri.joint_vel()
         # 실기 분해능: env _get_observations 와 같은 식 (위치·속도 칸 버림, 손목 속도 유한차분)
-        joint_pos = u._real_feedback_pos(joint_pos)
-        if u.cfg.obs_vel_res > 0:
-            v = joint_vel * u.real_sign
-            v = torch.floor((v + u.cfg.mit_v_limit) / u.cfg.obs_vel_res) * u.cfg.obs_vel_res - u.cfg.mit_v_limit
-            joint_vel = torch.where(u.res_mask, v * u.real_sign, joint_vel)
-        if u.cfg.wrist_pos_res > 0:
+        joint_pos = u.motors.feedback_pos(joint_pos)
+        joint_vel = u.motors.feedback_vel(joint_vel)
+        if u.motors.no_vel_feedback_ids:                                # 손목 (Maxon): 속도 피드백 없음 -> 위치 차분
             wq = joint_pos[:, u.wrist_ids]
             joint_vel = joint_vel.clone()
             joint_vel[:, u.wrist_ids] = torch.zeros_like(wq) if wrist_prev is None else (wq - wrist_prev) / u.step_dt
             wrist_prev = wq.clone()
-        lead = u.target_q - joint_pos
-        tip = ri.get_body_pos(u.robot).clone()           # (1,2,3) env 프레임
+        lead = u.action.target_q - joint_pos
+        tip = u.sensing.tip_position().clone()           # (1,2,3) env 프레임
         drum = u.drum_pos.clone()                        # (1,M,3) env 프레임
         tip[..., 2] -= z_off                             # -> 허리 기준
         drum[..., 2] -= z_off
         arm_target = torch.stack([al.target_l, al.target_r], dim=1)
-        arm_next = torch.cat([F.one_hot(arm_target, M).float(), u.arm_t[..., None]], dim=-1)
+        arm_next = torch.cat([F.one_hot(arm_target, M).float(), u.hands.t[..., None]], dim=-1)
 
         raw = {
             "joint_pos": f(joint_pos), "joint_vel": f(joint_vel), "lead": f(lead),
-            "tip_pos": f(tip), "drum_pos": f(drum), "next_hits": f(u.next_hits),
+            "tip_pos": f(tip), "drum_pos": f(drum), "next_hits": f(u.rds.get_next_hits(u.steps)),
             "arm_next": f(arm_next),
             # env 가 obs 에 넣은 허리 목표 [rad] 를 역정규화 (메인: θ0*, 22: θ0_d). 정규화는 그래프
-            "waist_des": f(obs_dict["policy"][:, OFF_WD] * u.joint_half_range[0, al.j_waist] + u.joint_center[0, al.j_waist]),
-            "waist_vel_des": f(obs_dict["policy"][:, OFF_WV] * u.joint_vel_scale),   # θ̇0_d [rad/s] 역정규화
+            "waist_des": f(obs_dict["policy"][:, OFF_WD] * u.obs_builder.joint_half_range[0, al.j_waist] + u.obs_builder.joint_center[0, al.j_waist]),
+            "waist_vel_des": f(obs_dict["policy"][:, OFF_WV] * u.obs_builder.joint_vel_scale),   # θ̇0_d [rad/s] 역정규화
             # 어깨 yaw 기준 θk_d [rad], θ̇k_d [rad/s] [오른, 왼] 역정규화 (env yaw_ctrl_ids 순서)
-            "yaw_des": f(obs_dict["policy"][:, OFF_YD:OFF_YD + 2] * u.joint_half_range[0, u.yaw_ctrl_ids] + u.joint_center[0, u.yaw_ctrl_ids]),
-            "yaw_vel_des": f(obs_dict["policy"][:, OFF_YV:OFF_YV + 2] * u.joint_vel_scale),
-            "last_action": f(u.actions),                 # 방금 obs 에 들어간 직전 행동 (env.step 전이라 아직 안 바뀜)
+            "yaw_des": f(obs_dict["policy"][:, OFF_YD:OFF_YD + 2] * u.obs_builder.joint_half_range[0, u.yaw_ctrl_ids] + u.obs_builder.joint_center[0, u.yaw_ctrl_ids]),
+            "yaw_vel_des": f(obs_dict["policy"][:, OFF_YV:OFF_YV + 2] * u.obs_builder.joint_vel_scale),
+            "last_action": f(u.action.actions),                 # 방금 obs 에 들어간 직전 행동 (env.step 전이라 아직 안 바뀜)
         }
         feed = {k_: np.asarray(raw[k_], dtype=np.float32).reshape(SHAPES[k_]) for k_ in IN_NAMES}
         act = sess.run(["action_mean"], feed)[0].reshape(-1)
@@ -223,14 +219,14 @@ def main(env_cfg, agent_cfg):
             jv_motor[m] = raw["joint_vel"][k_]
 
         state = {
-            "target_q": f(u.target_q),
+            "target_q": f(u.action.target_q),
             "target_l": int(al.target_l[0]), "target_r": int(al.target_r[0]),
             "target_waist": float(al.target_waist[0]),
             "prev_drum": fi(al.prev_drum),
-            "arm_drum": fi(u.arm_drum), "arm_t": f(u.arm_t), "arm_valid": fi(u.arm_valid),
-            "last_hit_step": fi(u.last_hit_step),
-            "virtual_hit": fi(u._virtual_hits().any(dim=-1)),      # 이번 스텝 가상 타격 [왼, 오른]
-            "tip_vel": f(u._get_tip_velocity()),                  # (2,3) 팁 속도 [m/s] 플래너 입력 (바디 속도 기반, 허리 기준과 동일)
+            "arm_drum": fi(u.hands.drum), "arm_t": f(u.hands.t), "arm_valid": fi(u.hands.valid),
+            "last_hit_step": fi(u.hands.last_hit_step),
+            "virtual_hit": fi(u.hands.virtual_hits(u.hit_detector, u.steps).any(dim=-1)),      # 이번 스텝 가상 타격 [왼, 오른]
+            "tip_vel": f(u.sensing.tip_velocity()),                  # (2,3) 팁 속도 [m/s] 플래너 입력 (바디 속도 기반, 허리 기준과 동일)
             "ev_arm": fi(plan_box["ev_arm"]) if plan_box else [],   # (K*M) 0 왼 / 1 오른 / -1
             "ev_off": fi(plan_box["ev_off"]) if plan_box else [],   # (K) 이벤트까지 남은 스텝
             "planner_total": float(plan_box["total"][0]) if plan_box else None,   # NaN 은 JSON 표준 밖 (C++ 파서가 거부)

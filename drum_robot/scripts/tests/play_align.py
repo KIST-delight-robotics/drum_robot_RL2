@@ -6,7 +6,7 @@ play.py를 그대로 실행하고, 환경 생성(gym.make)만 감싸서 매 스�
     에피소드 : CSV + 평균 오차 요약 (그래프는 plot_align.py로 matplotlib 창에서 봄)
     저장     : <체크포인트 폴더>/../play_align/<실행 시각>/episode_001.csv ...  (에피소드 끝날 때마다 바로 저장)
 desired: 정렬 보상의 목표 (허리 = 쌍 표, 어깨 yaw = 같은 식으로 다시 계산: θ1* = atan2(y_R - l·sin q0, x_R - l·cos q0) - q0, 왼쪽은 부호 반대)
-RL     : 정책이 명령한 관절 목표 env.target_q (행동 = 목표 속도를 누적, 실제 ± max_lead 안으로 자름)
+RL     : 정책이 명령한 관절 목표 env.action.target_q (행동 = 목표 속도를 누적, 실제 ± max_lead 안으로 자름)
 output : 실제 관절 각도
 
 실행 (레포 루트에서)

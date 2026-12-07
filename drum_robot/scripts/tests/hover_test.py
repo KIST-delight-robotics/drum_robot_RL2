@@ -39,11 +39,9 @@ import time
 
 import torch                    # pyright: ignore[reportMissingImports]
 
-import drum_robot.tasks.drumrobot.drumrobot_env as drumrobot_env_module
 from drum_robot.tasks.drumrobot.drumrobot_cfg import DrumRobotEnvCfg
 from drum_robot.tasks.drumrobot.drumrobot_env import DrumRobotEnv
-from drum_robot.tasks.drumrobot.components.visualizer import VisualizerCfg
-from drum_robot.tasks.drumrobot.components.specs import Instruments
+from drum_robot.tasks.drumrobot.specs import Instruments
 
 NAMES = list(Instruments().all.keys())
 L, R = 0, 1                         # 손 순서 [왼손, 오른손]
@@ -54,10 +52,8 @@ HOVER_GAIN = 0.1                    # 높이 맞추기: 스텝마다 오차의 1
 
 
 def make_env() -> DrumRobotEnv:
-    # 타격 공 표시 켜기 (환경 생성 때 VisualizerCfg()를 부르므로 이 스크립트에서만 바꿔치기)
-    drumrobot_env_module.VisualizerCfg = lambda: VisualizerCfg(enable_visualization=True)
-
     cfg = DrumRobotEnvCfg()
+    cfg.visualizer.enable_visualization = True              # 드럼 색·타격 공 표시 켜기
     cfg.scene.num_envs = 1
     cfg.episode_length_s = 10.0             # 이 스크립트에서만: 시나리오 도중 자동 리셋 방지
     if args_cli.device is not None:
@@ -70,10 +66,10 @@ def make_env() -> DrumRobotEnv:
 class Runner:
     def __init__(self, env: DrumRobotEnv):
         self.env = env
-        names = env.robot_interface.get_ctrl_joint_name()
+        names = env.robot_interface.ctrl_joint_names
         self.jw = [names.index("left_wrist"), names.index("right_wrist")]
         self.dt = env.step_dt
-        self.wrist_scale = env.action_scale_vec[0, self.jw]
+        self.wrist_scale = env.action.scale[0, self.jw]
         self.t = 0
         empty = torch.zeros((2, len(NAMES)), dtype=torch.bool, device=env.device)
         self.last = {"hit": empty, "contact": empty}
@@ -98,17 +94,17 @@ class Runner:
             time.sleep(args_cli.slow)
 
     def wrist_q(self):
-        return self.env.robot_interface.get_joint_pos(self.env.robot)[0, self.jw]   # (2,)
+        return self.env.robot_interface.joint_pos()[0, self.jw]   # (2,)
 
     def height(self):
         # 손별 스틱 표면과 직전 드럼 윗면 사이 간격 [m] (0이면 닿음)
         env = self.env
-        tip = env.robot_interface.get_body_pos(env.robot)[0]                # (2, 3)
+        tip = env.sensing.tip_position()[0]                # (2, 3)
         drum = env.reward_computer.alignment.prev_drum[0]                           # (2,) [왼손, 오른손]
         return tip[:, 2] - STICK_RADIUS - env.drum_pos[0, drum, 2]
 
     def tip(self):
-        return self.env.robot_interface.get_body_pos(self.env.robot)[0].clone()
+        return self.env.sensing.tip_position()[0].clone()
 
     def hover_action(self, hand: int, goal_m: float) -> float:
         # 팁 간격을 goal로 맞추는 손목 행동 (오차의 HOVER_GAIN씩 보정, 목표 누적이 중력 처짐까지 보정)
@@ -118,7 +114,7 @@ class Runner:
 
     def wrist_to_action(self, hand: int, goal_q: float) -> float:
         # 손목 목표를 goal_q로 옮기는 행동
-        dq = goal_q - self.env.target_q[0, self.jw[hand]].item()
+        dq = goal_q - self.env.action.target_q[0, self.jw[hand]].item()
         return max(-1.0, min(1.0, dq / (self.wrist_scale[hand].item() * self.dt)))
 
     @staticmethod

@@ -89,7 +89,7 @@ def make_env() -> DrumRobotEnv:
     cfg.sim.render_interval = 1
     if args_cli.device is not None:
         cfg.sim.device = args_cli.device
-    for c in (cfg.contact_L_cfg, cfg.contact_R_cfg):
+    for c in (cfg.drum_scene.contact_L, cfg.drum_scene.contact_R):
         c.history_length = 1                # decimation 1에 맞춤
         c.debug_vis = True                  # GUI 접촉 표시
     cfg.viewer.eye = (3.5, -3.5, 2.5)       # 환경 4개가 보이도록 카메라 위치
@@ -112,7 +112,7 @@ def fix_test_conditions(env: DrumRobotEnv):
     init.cfg.drum_pairs = [INIT_PAIR]
     init.cfg.joint_noise_scale = 0.0
 
-    # (c) 스네어 재질 env별 고정 (env._randomize_drum_material 과 같은 방식으로 PhysX 재질 값 덮어씀)
+    # (c) 스네어 재질 env별 고정 (env/randomization.py randomize_drum_material 과 같은 방식으로 PhysX 재질 값 덮어씀)
     view = env.drums.root_physx_view
     N, M = env.num_envs, env.drums.num_objects
     mats = view.get_material_properties().reshape(M, N, -1, 3)     # [정지마찰, 동마찰, 반발], 드럼 우선 순서
@@ -121,8 +121,8 @@ def fix_test_conditions(env: DrumRobotEnv):
     mats[SNARE, :, :, 1] = mu
     mats[SNARE, :, :, 2] = RESTITUTION
     view.set_material_properties(mats.reshape(M * N, -1, 3), torch.arange(M * N))
-    env.drum_friction[:, SNARE] = torch.tensor(FRICTIONS, device=env.device)
-    env.drum_restitution[:, SNARE] = RESTITUTION
+    env.drum_rand.friction[:, SNARE] = torch.tensor(FRICTIONS, device=env.device)
+    env.drum_rand.restitution[:, SNARE] = RESTITUTION
 
     readback = view.get_material_properties().reshape(M, N, -1, 3)[SNARE, :, 0]     # (N, 3)
     print("[test] 스네어 재질 (설정값 -> PhysX에서 읽은 값)")
@@ -133,8 +133,8 @@ def fix_test_conditions(env: DrumRobotEnv):
 def use_absolute_joint_targets(env: DrumRobotEnv):
     # 테스트에서만: 행동 = 절대 목표각 (로봇 좌표계, ctrl 관절 순서)
     def _pre_physics_step(actions):
-        env.actions = actions.clone()
-        env.target_joint_pos = env.robot_interface.clip_and_convert(actions)
+        env.action.actions = actions.clone()
+        env.target_joint_pos = env.robot_interface.to_usd_target(actions)
     env._pre_physics_step = _pre_physics_step
 
 
@@ -145,7 +145,7 @@ def step(env: DrumRobotEnv, q_des: torch.Tensor):
 
 
 def measure(env: DrumRobotEnv):
-    tip = env.robot_interface.get_body_pos(env.robot)[:, RIGHT]            # (N, 3) env 좌표
+    tip = env.sensing.tip_position()[:, RIGHT]            # (N, 3) env 좌표
     h = tip[:, 2] - env.drum_pos[:, SNARE, 2]                               # 스네어 윗면 기준 팁 높이
     force = env.contact_R.data.force_matrix_w[:, 0, SNARE].norm(dim=-1)    # 오른손-스네어 접촉력
     contact = env._get_drum_contact()[:, RIGHT, SNARE]                     # 환경 함수 그대로 사용
@@ -157,7 +157,7 @@ def tip_vz(env: DrumRobotEnv) -> torch.Tensor:
     idx = env.robot_interface.body_to_idx["right_wrist"]
     v = env.robot.data.body_link_lin_vel_w[:, idx]
     w = env.robot.data.body_link_ang_vel_w[:, idx]
-    r = math_utils.quat_apply(env.robot.data.body_link_quat_w[:, idx], env.robot_interface.tip_offset_R)
+    r = math_utils.quat_apply(env.robot.data.body_link_quat_w[:, idx], env.sensing.stick_tip_off[1].expand(env.num_envs, 3))
     return (v + torch.cross(w, r, dim=-1))[:, 2]
 
 
@@ -287,19 +287,19 @@ def main():
     fix_test_conditions(env)
     use_absolute_joint_targets(env)
 
-    joint_names = env.robot_interface.get_ctrl_joint_name()
+    joint_names = env.robot_interface.ctrl_joint_names
     w = joint_names.index("right_wrist")
     dt = env.step_dt
     N = env.num_envs
 
     # 손목 "아래" 방향 찾기
     env.reset()
-    q_hold = env.robot_interface.get_joint_pos(env.robot).clone()
+    q_hold = env.robot_interface.joint_pos().clone()
     sign = find_wrist_down_sign(env, q_hold, w)
 
     # 본 테스트: 시작 자세로 리셋 후 나머지 관절은 고정, 오른손목만 들었다가 내려치기
     env.reset()
-    q_hold = env.robot_interface.get_joint_pos(env.robot).clone()
+    q_hold = env.robot_interface.joint_pos().clone()
     q_w0 = q_hold[:, w].clone()
     q_lift = q_w0 - sign * LIFT_ANGLE
     strike_start = LIFT_TIME + SETTLE_TIME
@@ -329,8 +329,8 @@ def main():
         step(env, q_des)
 
         h, force, contact = measure(env)
-        q_w = env.robot_interface.get_joint_pos(env.robot)[:, w]
-        qd = env.robot_interface.get_joint_vel(env.robot)          # (N, 9) 로봇 좌표, ctrl 관절 순서
+        q_w = env.robot_interface.joint_pos()[:, w]
+        qd = env.robot_interface.joint_vel()          # (N, 9) 로봇 좌표, ctrl 관절 순서
         vtip = tip_vz(env)                                         # (N,) 순간 팁 속도 z
         vz = (h - h_prev) / dt
         h_prev = h

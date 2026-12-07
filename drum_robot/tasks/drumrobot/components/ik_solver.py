@@ -7,7 +7,7 @@ from __future__ import annotations
 import torch    # pyright: ignore[reportMissingImports]
 import math
 
-from .specs import PartLength
+from ..specs import PartLength
 
 class IKSolver:
     def __init__(self, device: torch.device | str):

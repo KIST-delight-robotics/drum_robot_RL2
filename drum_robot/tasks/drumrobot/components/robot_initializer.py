@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 import torch    # pyright: ignore[reportMissingImports]
 import math
 
-from .specs import RobotSpec, Instruments
+from ..specs import RobotSpec, Instruments
 from .ik_solver import IKSolver
 
 @dataclass

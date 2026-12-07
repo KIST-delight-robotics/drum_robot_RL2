@@ -24,6 +24,7 @@ class AlignRecorder:
         # on_step(step, rows) : 매 스텝 기록 뒤 호출 (주기 저장, 곡 끝 종료 등)
         from drum_robot.tasks.drumrobot.specs import Instruments
 
+        env.cfg.cuda_graph.enabled = False              # 보상 계산을 감싸서 기록 -> CUDA Graph 끔 (replay 때 hook 이 안 불림). 첫 스텝 전이라 아직 캡처 전
         self.env = env
         self.al = env.align_cmd
         self.names = list(Instruments().all.keys())

@@ -12,6 +12,6 @@ sensing.py         스틱 끝 위치·속도, 접촉 지점, 드럼 접촉력, �
 sim_inputs.py      보상·관측 입력: 물리 엔진 값 (관절, 손목 자세·속도) 을 고정 주소 버퍼로 복사 (CUDA Graph 입력)
 substep_record.py  물리 스텝별 기록 (StickHitDetector 입력)
 observation.py     관측: 노이즈·양자화·손목 차분 속도, 목표 각도, 정규화·묶기
-step_graph.py      보상·관측 계산 CUDA Graph (캡처 한 번, 매 스텝 replay. cfg 기본 끔)
+step_graph.py      보상·관측 계산 CUDA Graph (캡처 한 번, 매 스텝 replay)
 visualizer.py      화면 표시 (다음 음표·타격 마커)
 """

@@ -84,6 +84,7 @@ OUT_DIR = os.path.join("logs", "tests", f"strike_{datetime.now().strftime('%Y%m%
 
 def make_env() -> DrumRobotEnv:
     cfg = DrumRobotEnvCfg()
+    cfg.cuda_graph.enabled = False                          # 환경 안쪽을 바꿔 끼움 (행동·hook) -> CUDA Graph 끔 (replay 때 hook 이 안 불리고, 바꿔 낀 텐서를 못 봄)
     cfg.scene.num_envs = len(FRICTIONS)
     cfg.decimation = 1                      # 물리 스텝(7.5ms)마다 기록 (물리 dt는 그대로)
     cfg.sim.render_interval = 1

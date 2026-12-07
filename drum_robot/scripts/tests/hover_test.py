@@ -53,6 +53,7 @@ HOVER_GAIN = 0.1                    # 높이 맞추기: 스텝마다 오차의 1
 
 def make_env() -> DrumRobotEnv:
     cfg = DrumRobotEnvCfg()
+    cfg.cuda_graph.enabled = False                          # 환경 안쪽을 바꿔 끼움 (행동·hook) -> CUDA Graph 끔 (replay 때 hook 이 안 불리고, 바꿔 낀 텐서를 못 봄)
     cfg.visualizer.enable_visualization = True              # 드럼 색·타격 공 표시 켜기
     cfg.scene.num_envs = 1
     cfg.episode_length_s = 10.0             # 이 스크립트에서만: 시나리오 도중 자동 리셋 방지

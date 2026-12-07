@@ -151,7 +151,7 @@ class DrumRobotEnv(DirectRLEnv):
                 ),
             ),
         )
-        # 보상·관측 계산 CUDA Graph (cfg.cuda_graph.enabled, 기본 끔이면 그대로 실행)
+        # 보상·관측 계산 CUDA Graph (cfg.cuda_graph.enabled 끄면 그대로 실행)
         self.reward_graph = StepGraph(self.cfg.cuda_graph, self._compute_rewards, self, self.device)
         self.obs_graph = StepGraph(self.cfg.cuda_graph, self._compute_observations, self, self.device)
         self.visualizer = Visualizer(self.cfg.visualizer, list(self.instruments.all.keys()), N,

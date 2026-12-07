@@ -25,7 +25,8 @@ from isaaclab.utils import configclass                          # pyright: ignor
 
 @configclass
 class StepGraphCfg:
-    enabled: bool = False       # 검증 끝날 때까지 기본 끔. 켜면 보상·관측 계산을 CUDA Graph 로 (테스트 스크립트의 hook 은 replay 때 안 불림)
+    enabled: bool = True        # 보상·관측 계산을 CUDA Graph 로. 환경 안쪽에 hook 을 걸거나 텐서를 바꿔 끼우는 테스트는 False (replay 때 hook 이 안 불림)
+                                # 매 호출 때 읽음: 만든 뒤 첫 스텝 전에 꺼도 됨 (align_record)
     warmup_steps: int = 1       # 캡처 전 별도 stream 에서 그대로 실행하는 횟수 (실제 스텝)
 
 
@@ -68,7 +69,7 @@ class StepGraph:
         self.calls = 0
         self.graph: torch.cuda.CUDAGraph | None = None
         self.out = None                                         # 캡처 때 만든 출력 (replay 가 같은 메모리에 덮어씀)
-        self.stream = torch.cuda.Stream(device=device) if cfg.enabled else None
+        self.stream = torch.cuda.Stream(device=device)            # warm-up 용 별도 stream
 
     def __call__(self):
         if not self.cfg.enabled:

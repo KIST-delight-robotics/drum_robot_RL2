@@ -18,7 +18,7 @@ from isaaclab.sim import GroundPlaneCfg, spawn_ground_plane     # pyright: ignor
 from isaaclab.utils import configclass                          # pyright: ignore[reportMissingImports]
 
 from ..specs import Instruments
-from .contact import DrumContactSensor
+from .contact import ContactForceGroup, DrumContactSensor
 
 USD_PATH = os.path.join(os.path.dirname(__file__), "..", "..", "..", "assets", "drum_robot", "usd", "drum_robot.usd")
 ROBOT_PRIM = "/World/envs/env_.*/Robot"                         # env_.*를 써야 수백 개의 환경에 복제됩니다
@@ -152,6 +152,8 @@ class DrumScene:
         filt = [[b for b in body + arm if b != a] for a in arm]                 # 센서마다 받는 상대 부위 11개 (force_matrix 열 순서)
         self.self_contacts = [DrumContactSensor(cfg.self_contact.replace(prim_path=f"{root}/{a}", filter_prim_paths_expr=[f"{root}/{b}" for b in f]))
                               for a, f in zip(arm, filt)]
+        # 같은 상대 수끼리 PhysX view 하나로 읽음 (env/contact.py): 드럼 (좌·우 손목 x 드럼), 자기 충돌 (팔 부위 8 x 상대 11)
+        self.contact_groups = [ContactForceGroup([self.contact_L, self.contact_R]), ContactForceGroup(self.self_contacts)]
         self.self_kind = torch.tensor([[1 if b in body else (2 if b.split("_")[0] == a.split("_")[0] else 0) for b in f] for a, f in zip(arm, filt)],
                                       device=device)                            # (8, 11) 충돌 종류 0 왼팔–오른팔, 1 팔–몸통, 2 같은 팔
 

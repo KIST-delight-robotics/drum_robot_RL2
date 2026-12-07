@@ -17,4 +17,11 @@ control_channel.py  ControlChannel  gloo 제어 채널
 shared_tensors.py   SharedTensors   CUDA IPC 공유 텐서 (한 rank 가 할당, 나머지가 엶)
 process_events.py   ProcessEvents   rank 별 IPC 이벤트
 mps_daemon.py       MpsDaemon       GPU 하나 전용 MPS 데몬 (사용자 전용 파이프 디렉터리)
+launcher.py         ProcessLauncher MPS 데몬 + worker K 개 실행·감시·정리, WorkerArgs (worker 쪽 인자·종료 코드)
+shared_memory.py    SharedMemory    skrl 메모리의 공유 버전 (rank 별 구간에 쓰고 전체 K·N env 로 읽음)
+param_sync.py       ParamSync       학습 rank 파라미터·정규화 통계 -> 수집 rank
+shared_ppo.py       SharedPPO       모든 rank 수집, rank 0 업데이트 (skrl PPO 계산 그대로)
+shared_trainer.py   SharedTrainer   skrl SequentialTrainer 루프의 공유 버전
+shared_runner.py    SharedRunner    skrl Runner 설정 (yaml) 으로 위 공유 버전을 만듦
+실행: scripts/reinforcement_learning/skrl/train_mp.py
 """

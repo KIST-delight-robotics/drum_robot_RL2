@@ -68,12 +68,12 @@ class StickHitDetector:
         peak_force = f_norm.amax(dim=1)                                         # (N, 2, M)
         hit_any = onset.any(dim=1)                                              # (N, 2, M) 정상·잘못된 접촉 모두
         first = torch.argmax(onset.int(), dim=1)                                # 처음 접촉이 시작된 물리 스텝
-        self.prev_contact = c[:, -1]                                            # 마지막 물리 스텝 접촉 상태
+        self.prev_contact.copy_(c[:, -1])                                          # 마지막 물리 스텝 접촉 상태
 
         # ---- 얹어 두기: 물리 스텝마다 연속 접촉 시간 누적 (떨어지면 0) -> press_grace_s 를 넘은 물리 스텝 비율 ----
         over = torch.zeros_like(c)                                              # (N, D, 2, M) 이 물리 스텝에 대고 있음
         for d in range(D):
-            self.contact_time = torch.where(c[:, d], self.contact_time + self.dt_phys, torch.zeros_like(self.contact_time))
+            torch.where(c[:, d], self.contact_time + self.dt_phys, torch.zeros_like(self.contact_time), out=self.contact_time)
             over[:, d] = self.contact_time > self.cfg.press_grace_s
         press = over.float().mean(dim=1)                                        # (N, 2, M) 0~1
 

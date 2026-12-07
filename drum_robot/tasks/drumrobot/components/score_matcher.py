@@ -134,7 +134,7 @@ class ScoreMatcher:
         upto = torch.cummax(torch.where(new_arm, kc[..., None], torch.full_like(new_arm, NONE, dtype=torch.long)), dim=1).values
         before = torch.cat([torch.full_like(upto[:, :1], NONE), upto[:, :-1]], dim=1)  # (N, D, 2) d 직전까지
         last = torch.where(before > NONE, before, self.last_note_step[:, None])
-        self.last_note_step = torch.where(upto[:, -1] > NONE, upto[:, -1], self.last_note_step)
+        torch.where(upto[:, -1] > NONE, upto[:, -1], self.last_note_step, out=self.last_note_step)
 
         # 내려친 폭: 같은 손 음표 간격 T (이번 음표 - 그 손이 직전에 맞힌 음표, 악보 시각) -> T_down 전 각도 - 접촉 직전 각도
         T_arm = ((kc[..., None] - last).float() * dt).clamp(self.cfg.wrist_T_min_s, self.cfg.wrist_T_max_s)   # (N, D, 2) [s]

@@ -18,6 +18,7 @@ from .env.motor import RobotMotorsCfg
 from .env.observation import ObservationCfg
 from .env.randomization import RandomizationCfg
 from .env.scene import DrumSceneCfg
+from .env.step_graph import StepGraphCfg
 from .env.visualizer import VisualizerCfg
 
 # sim
@@ -48,6 +49,7 @@ class DrumRobotEnvCfg(DirectRLEnvCfg):
     reward: RewardCfg = RewardCfg()                         # 보상 (components/reward.py)
     robot_initializer: RobotInitializerCfg = RobotInitializerCfg()   # 시작 자세 (components/robot_initializer.py)
     visualizer: VisualizerCfg = VisualizerCfg()             # 화면 표시 (env/visualizer.py, 학습 기본 꺼짐)
+    cuda_graph: StepGraphCfg = StepGraphCfg()               # 보상·관측 계산 CUDA Graph (env/step_graph.py, 기본 꺼짐)
 
     # Simulation
     sim: SimulationCfg = SimulationCfg(

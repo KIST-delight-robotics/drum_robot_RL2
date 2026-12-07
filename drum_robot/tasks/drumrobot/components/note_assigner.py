@@ -40,11 +40,12 @@ class NoteAssigner:
              drum_pos: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         # 반환: 가상 타격 (N, 2, M), 손별 다음 음표를 이미 맞혔는지 (N, 2). 손별 다음 음표는 self.drum / t / valid / grade
         virtual = self.virtual_hits(score, steps)                        # 지난 스텝에 확정된 배정 기준
-        self.last_hit_step = torch.where(virtual.any(dim=-1), steps[:, None].expand(-1, 2), self.last_hit_step)
+        torch.where(virtual.any(dim=-1), steps[:, None].expand(-1, 2), self.last_hit_step, out=self.last_hit_step)
         plan = self.planner.schedule(steps, next_hits, tip_pos, tip_vel, drum_pos, self.last_hit_step)
         ev_arm, ev_off = plan.ev_arm, plan.ev_off
         score.set_target_arm(steps, ev_arm, ev_off)                       # 새 배정을 판정 표에 (다음 매칭·가상 타격이 씀)
-        self.drum, self.t, self.valid, self.grade = self._next_notes(ev_arm, next_hits)
+        for buf, val in zip((self.drum, self.t, self.valid, self.grade), self._next_notes(ev_arm, next_hits)):
+            buf.copy_(val)
         return virtual, self._already_matched(score, steps)
 
     def reset(self, env_ids: torch.Tensor):

@@ -107,11 +107,12 @@ class RewardComputer:
         self.prev_tip = torch.zeros((num_envs, 2, 3), device=device)                       # 직전 스텝 팁 위치 [왼손, 오른손] (진척 보상용)
         self.has_prev_tip = torch.zeros(num_envs, dtype=torch.bool, device=device)         # 리셋 직후 첫 스텝은 직전 위치 없음 -> 진척 0
         self.aim_sign = torch.tensor([-1.0, 1.0], device=device).view(1, 2)                    # 조준 오프셋 x 방향 [왼손 -x, 오른손 +x]
-        self.stick_ramp = 0.0                                                                  # 스틱 거리 패널티 램프 (0~1, 한 번 오르면 유지)
-        self.success_ema = 0.0                                                                 # 램프용 성공률 EMA
+        # 램프 상태는 GPU 텐서 (CPU 로 읽으면 동기화). float64 = 예전 파이썬 float 계산과 같은 값
+        self.stick_ramp = torch.zeros((), dtype=torch.float64, device=device)                 # 스틱 거리 패널티 램프 (0~1, 한 번 오르면 유지)
+        self.success_ema = torch.zeros((), dtype=torch.float64, device=device)                # 램프용 성공률 EMA
         self.ramp_n_matched = torch.zeros((), device=device)                                   # 램프 갱신 주기 동안 맞힌 음표 수 (전체 env)
         self.ramp_n_notes = torch.zeros((), device=device)                                     # 같은 동안 맞힘 + 놓침
-        self.ramp_count = 0                                                                    # compute 호출 수 (갱신 주기 판단)
+        self.ramp_count = torch.zeros((), dtype=torch.long, device=device)                    # compute 호출 수 (갱신 주기 판단)
 
     def reset(self, env_ids: torch.Tensor):
         self.prev_a[env_ids] = 0.0
@@ -155,7 +156,7 @@ class RewardComputer:
 
         # 행동 변화 비용 (모든 관절): 행동 = 목표 속도라서 스텝 사이 변화 = 가속 -> 갑자기 출발·정지하면 비쌈
         r_act_rate = -(self.act_rate_w * (actions - self.prev_a) ** 2).sum(dim=-1)
-        self.prev_a = actions.clone()
+        self.prev_a.copy_(actions)
 
         r_vel = -self.cfg.w_vel * (joint_vel[:, self.j_waist] - align.waist_vel_ref).abs()
         r_vel_yaw = -self.cfg.w_vel_yaw * (joint_vel[:, self.j_yaw] - align.yaw_vel_ref).abs().sum(dim=1)
@@ -174,7 +175,7 @@ class RewardComputer:
         d2_prev = ((self.prev_tip - aim) ** 2).sum(dim=-1)                                 # (N, 2) 직전 팁 -> 지금 조준점 (목표가 바뀌어도 튀지 않게)
         r_proximity = -self.cfg.w_proximity * (torch.exp(-self.cfg.k_time_to_hit * arm_t) * d2_now * on).sum(dim=-1)
         r_progress = self.cfg.w_progress * ((d2_prev - d2_now) * on).sum(dim=-1) * self.has_prev_tip.float()
-        self.prev_tip = tip_pos.clone()
+        self.prev_tip.copy_(tip_pos)
         self.has_prev_tip[:] = True
 
         # 세게 치기 (옛 보상 f03b27b): 맞힌 타격의 내려치는 속도에 비례 (드럼별 합)
@@ -193,14 +194,14 @@ class RewardComputer:
         self.ramp_n_matched += score.matched.sum()
         self.ramp_n_notes += score.matched.sum() + score.missed.sum()
         self.ramp_count += 1
-        if self.ramp_count % self.cfg.stick_ramp_interval == 0:
-            succ = (self.ramp_n_matched / self.ramp_n_notes.clamp(min=1.0)).item()
-            beta = self.cfg.stick_ramp_ema_beta
-            self.success_ema = beta * self.success_ema + (1.0 - beta) * succ
-            ramp = (self.success_ema - self.cfg.stick_ramp_start) / max(self.cfg.stick_ramp_full - self.cfg.stick_ramp_start, 1e-6)
-            self.stick_ramp = max(self.stick_ramp, min(max(ramp, 0.0), 1.0))
-            self.ramp_n_matched.zero_()
-            self.ramp_n_notes.zero_()
+        upd = self.ramp_count % self.cfg.stick_ramp_interval == 0                          # 갱신 주기 (분기 대신 where: 동기화 없음)
+        succ = (self.ramp_n_matched / self.ramp_n_notes.clamp(min=1.0)).double()
+        beta = self.cfg.stick_ramp_ema_beta
+        torch.where(upd, beta * self.success_ema + (1.0 - beta) * succ, self.success_ema, out=self.success_ema)
+        ramp = (self.success_ema - self.cfg.stick_ramp_start) / max(self.cfg.stick_ramp_full - self.cfg.stick_ramp_start, 1e-6)
+        torch.where(upd, torch.maximum(self.stick_ramp, ramp.clamp(0.0, 1.0)), self.stick_ramp, out=self.stick_ramp)
+        self.ramp_n_matched.masked_fill_(upd, 0.0)
+        self.ramp_n_notes.masked_fill_(upd, 0.0)
         stick_dist = self._segment_distance(wrist_pos[:, 0], tip_pos[:, 0], wrist_pos[:, 1], tip_pos[:, 1])   # (N,) 두 스틱 선분 사이 거리 [m]
         # 접촉항: 접촉 임계 안이면 상시 (타격 중에도)
         r_stick_contact = -self.cfg.w_stick_contact_max * self.stick_ramp * (self.cfg.stick_contact_threshold - stick_dist).clamp(min=0.0)
@@ -238,8 +239,8 @@ class RewardComputer:
             "n_stick_contact": (stick_dist < self.cfg.stick_contact_threshold).float(),   # 이번 스텝 두 스틱이 접촉 임계 안 (0/1)
             "n_stick_band": (stick_dist < self.cfg.stick_gap_range).float(),              # 이번 스텝 두 스틱이 밴드 안 (0/1)
             "strike_phase": strike_phase.float(),                # 이번 스텝 밴드 면제 (어느 손이든 타격 하강 중, 0/1)
-            "stick_ramp": torch.full_like(stick_dist, self.stick_ramp),                   # 스틱 거리 패널티 램프 (0~1)
-            "stick_success_ema": torch.full_like(stick_dist, self.success_ema),           # 램프용 성공률 EMA
+            "stick_ramp": self.stick_ramp.float().expand_as(stick_dist),                 # 스틱 거리 패널티 램프 (0~1)
+            "stick_success_ema": self.success_ema.float().expand_as(stick_dist),         # 램프용 성공률 EMA
             **{f"self_{k}": self_contact[:, i].float()          # 종류별 자기 충돌 (0/1)
                for i, k in enumerate(("arm_arm", "arm_body", "same_arm"))},
             "v_matched_sum": (score.matched_speed * score.matched).sum(dim=-1),            # 맞힌 타격 내려치는 속도 합 [m/s] (÷ n_matched = 평균)

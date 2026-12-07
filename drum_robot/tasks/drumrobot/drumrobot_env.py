@@ -1,6 +1,7 @@
 from __future__ import annotations
                                                                 # 실제 패키지 누락이 아니라 Isaac Sim이 런타임에서 import path를 추가하는 구조 때문
 import torch                                                    # pyright: ignore[reportMissingImports]
+from dataclasses import dataclass
 from typing import Sequence
 
 import numpy as np                                              # pyright: ignore[reportMissingImports]
@@ -24,10 +25,23 @@ from .env.motor import RobotMotors
 from .env.action import JointTargetAction
 from .env.randomization import DelayRandomizer, JointDisturbance, DrumRandomizer, SensorNoise
 from .env.sensing import StickSensing
+from .env.sim_inputs import SimInputs
+from .env.step_graph import StepGraph
 from .env.substep_record import SubstepRecord
 from .env.observation import ObservationBuilder
 
 from drum_robot.utils.logger import EnvLogger, LoggerCfg
+
+
+@dataclass
+class RewardStep:
+    # _compute_rewards 결과 (GPU 계산만, CUDA Graph 출력). 로그 누적·텐서보드·화면 표시는 Graph 밖에서 이 값을 읽음
+    reward: torch.Tensor                    # (N,)
+    log: dict[str, torch.Tensor]            # 보상 항목별 (N, ...) -> EnvLogger
+    log_mean: torch.Tensor                  # (len(log),) 항목별 전체 env 평균, log 와 같은 순서 -> extras["log"] (텐서보드)
+    next_hits: torch.Tensor                 # (N, K, M+2) 다음 음표 (화면 표시)
+    tip_pos: torch.Tensor                   # (N, 2, 3) 스틱 끝 (화면 표시)
+    hit_per_arm: torch.Tensor               # (N, 2, M) 이번 스텝 타격 (화면 표시)
 
 
 class DrumRobotEnv(DirectRLEnv):
@@ -102,6 +116,7 @@ class DrumRobotEnv(DirectRLEnv):
                                     self.wrist_body_ids, robot_spec.tip_offset_left, robot_spec.tip_offset_right,
                                     self.scene.env_origins, self.device)
         self.substep_record = SubstepRecord(N, self.cfg.decimation, self.device)
+        self.sim_inputs = SimInputs(self.robot, self.robot_interface, self.sensing.wrist_body_ids, N, self.device)   # 보상·관측 입력 (고정 주소)
         self._substep = 0                                                                # 이번 정책 스텝에서 몇 번째 물리 스텝인지
 
         # ---- 시작 자세, 보상 ----
@@ -136,6 +151,9 @@ class DrumRobotEnv(DirectRLEnv):
                 ),
             ),
         )
+        # 보상·관측 계산 CUDA Graph (cfg.cuda_graph.enabled, 기본 끔이면 그대로 실행)
+        self.reward_graph = StepGraph(self.cfg.cuda_graph, self._compute_rewards, self, self.device)
+        self.obs_graph = StepGraph(self.cfg.cuda_graph, self._compute_observations, self, self.device)
         self.visualizer = Visualizer(self.cfg.visualizer, list(self.instruments.all.keys()), N,
                                      near_time=hit_window_step / (max_lookahead_step - 1))
 
@@ -178,13 +196,28 @@ class DrumRobotEnv(DirectRLEnv):
 
     def _get_dones(self) -> tuple[torch.Tensor, torch.Tensor]:
         # 시간 초과만 (넘어짐 같은 실패 종료 없음)
-        self.steps = self.steps + 1
+        self.steps += 1
         time_out = self.steps >= self.episode_length_step - 1
         died = torch.zeros((self.num_envs,), device=self.device, dtype=torch.bool)
         return died, time_out
 
     def _get_rewards(self) -> torch.Tensor:
-        tip_pos = self.sensing.tip_position()                                # (N, 2, 3)
+        # 시뮬레이터 값 복사 (Graph 밖) -> GPU 계산 (Graph) -> 로그·화면 표시 (Graph 밖, 파이썬 상태)
+        # Graph 출력은 다음 replay 가 덮어씀: 로그·화면 표시는 여기서 바로 다 읽고, 밖으로 나가는 보상·평균은 복사
+        self.sim_inputs.read_state()
+        self.sim_inputs.read_wrist_velocity()
+        out = self.reward_graph()
+        self.logger.add(out.log)
+        self.logger.maybe_flush()
+        self.extras["log"] = dict(zip(out.log.keys(), out.log_mean.clone().unbind()))   # 텐서보드: skrl 이 "Info / 키" 로 기록 (전체 env 평균)
+        self.visualizer.step(out.next_hits, out.tip_pos, out.hit_per_arm)
+        return out.reward.clone()
+
+    def _compute_rewards(self) -> RewardStep:
+        # GPU 계산만 (시뮬레이터 읽기·CPU 동기화·파이썬 상태 없음): 입력 = SimInputs 버퍼, 접촉 센서 history, 물리 스텝 기록, 구성 요소 상태
+        inp = self.sim_inputs
+        tip_pos = self.sensing.tip_position_of(inp.wrist_pos, inp.wrist_quat)                  # (N, 2, 3)
+        tip_vel = self.sensing.tip_velocity_of(inp.wrist_quat, inp.wrist_com_vel, inp.wrist_ang_vel)   # (N, 2, 3)
 
         # 실제 타격: 물리 스텝별 접촉력 -> 스틱 타격 (정상 / 잘못된 접촉) -> 악보 채점
         rec = self.substep_record
@@ -201,11 +234,10 @@ class DrumRobotEnv(DirectRLEnv):
         # 손 배정: 가상 타격 (정렬 학습용) -> 플래너 -> 목표별 담당 손, 손별 다음 음표 (self.hands.drum / t / valid)
         hands = self.hands
         next_hits = self.rds.get_next_hits(self.steps)                                          # (N, K, M+2) 다음 음표 (플래너·화면 표시)
-        virtual, arm_matched = hands.step(self.score_matcher, self.steps, next_hits,
-                                          tip_pos, self.sensing.tip_velocity(), self.drum_pos)
+        virtual, arm_matched = hands.step(self.score_matcher, self.steps, next_hits, tip_pos, tip_vel, self.drum_pos)
 
         # 정렬 목표: 가상 타격으로 직전 드럼, 배정으로 목표 드럼 -> 목표 허리·어깨 yaw 기준 궤적 (보상·관측이 읽음)
-        joint_pos = self.robot_interface.joint_pos()
+        joint_pos = inp.joint_pos
         align = self.align_cmd.update(
             joint_pos=joint_pos,
             drum_pos=self.drum_pos,
@@ -219,7 +251,7 @@ class DrumRobotEnv(DirectRLEnv):
         reward, reward_log = self.reward_computer.compute(
             align=align,
             joint_pos=joint_pos,
-            joint_vel=self.robot_interface.joint_vel(),
+            joint_vel=inp.joint_vel,
             drum_pos=self.drum_pos,
             arm_drum=hands.drum,
             arm_t=hands.t,
@@ -230,17 +262,19 @@ class DrumRobotEnv(DirectRLEnv):
             self_contact=self_contact,
             tip_pos=tip_pos,
             arm_matched=arm_matched,
-            wrist_pos=self.robot.data.body_pos_w[:, self.sensing.wrist_body_ids] - self.scene.env_origins[:, None],   # (N, 2, 3) 손목 링크 원점 (env 좌표, 스틱 선분 시작)
-            tip_vel=self.sensing.tip_velocity(),                                                                # (N, 2, 3) 스틱 끝 속도 (밴드 면제 판단)
+            wrist_pos=inp.wrist_pos - self.scene.env_origins[:, None],                           # (N, 2, 3) 손목 링크 원점 (env 좌표, 스틱 선분 시작)
+            tip_vel=tip_vel,                                                                     # (N, 2, 3) 스틱 끝 속도 (밴드 면제 판단)
         )
 
-        self.logger.add(reward_log)
-        self.logger.maybe_flush()
-        self.extras["log"] = {k: v.float().mean() for k, v in reward_log.items()}   # 텐서보드: skrl 이 "Info / 키" 로 기록 (전체 env 평균)
-        self.visualizer.step(next_hits, tip_pos, hits.hit_per_arm)
-
         self.nan_seen[0] |= torch.isnan(reward).any()
-        return reward
+        return RewardStep(
+            reward=reward,
+            log=reward_log,
+            log_mean=torch.stack([v.float().mean() for v in reward_log.values()]),
+            next_hits=next_hits,
+            tip_pos=tip_pos,
+            hit_per_arm=hits.hit_per_arm,
+        )
 
     def _reset_idx(self, env_ids: Sequence[int] | None):
         if env_ids is None:
@@ -274,16 +308,21 @@ class DrumRobotEnv(DirectRLEnv):
         self.visualizer.reset(self.drum_pos)
 
     def _get_observations(self) -> dict:
+        self.sim_inputs.read_state()                    # 리셋 뒤 값 (리셋된 env 는 시작 자세)
+        return {"policy": self.obs_graph().clone()}     # 복사: skrl 이 직전 관측과 새 관측을 같이 들고 있음
+
+    def _compute_observations(self) -> torch.Tensor:
+        # GPU 계산만 (_compute_rewards 와 같은 조건)
         # 관절: 실제 값 -> 측정 잡음 (학습용 흉내) -> 실기가 받는 값 (양자화, 손목 차분 속도)
-        joint_pos, joint_vel = self.sensor_noise.apply(self.robot_interface.joint_pos(),
-                                                       self.robot_interface.joint_vel())
+        inp = self.sim_inputs
+        joint_pos, joint_vel = self.sensor_noise.apply(inp.joint_pos, inp.joint_vel)
         joint_pos, joint_vel = self.obs_builder.measured_joint_state(joint_pos, joint_vel)
         al = self.align_cmd.target()                                            # 정렬 목표 (리셋된 env 는 리셋 값)
         obs = self.obs_builder.pack(
             joint_pos=joint_pos,
             joint_vel=joint_vel,
             target_q=self.action.target_q,
-            tip_pos=self.sensing.tip_position(),              # (N, 2, 3)
+            tip_pos=self.sensing.tip_position_of(inp.wrist_pos, inp.wrist_quat),   # (N, 2, 3)
             drum_pos=self.drum_pos,
             arm_drum=al.arm_drum,                                               # 손별 목표 드럼 (다음 음표, 없으면 직전 드럼)
             arm_t=self.hands.t,
@@ -293,4 +332,4 @@ class DrumRobotEnv(DirectRLEnv):
             max_lead=self.action.max_lead,
         )
         self.nan_seen[1] |= torch.isnan(obs).any()
-        return {"policy": obs}
+        return obs

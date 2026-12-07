@@ -154,12 +154,12 @@ class AlignmentCommand:
 
         # 1) 손별 직전 드럼 갱신
         hit_any = hit_per_arm.any(dim=-1)                                           # (N, 2)
-        self.prev_drum = torch.where(hit_any, hit_per_arm.int().argmax(dim=-1), self.prev_drum)
+        torch.where(hit_any, hit_per_arm.int().argmax(dim=-1), self.prev_drum, out=self.prev_drum)
 
         # 2) 목표 드럼 = 플래너가 배정한 손별 다음 음표 (배정 없는 손은 직전 드럼에 머묾)
         prev_l, prev_r = self.target_l.clone(), self.target_r.clone()
-        self.target_l = torch.where(arm_valid[:, 0], arm_drum[:, 0], self.prev_drum[:, 0])
-        self.target_r = torch.where(arm_valid[:, 1], arm_drum[:, 1], self.prev_drum[:, 1])
+        torch.where(arm_valid[:, 0], arm_drum[:, 0], self.prev_drum[:, 0], out=self.target_l)
+        torch.where(arm_valid[:, 1], arm_drum[:, 1], self.prev_drum[:, 1], out=self.target_r)
 
         # 3) 목표 허리: 이전 목표 허리가 새 쌍에서도 B 안(방향 가능 ∩ 두 손 다 d ≤ d_th)이면 유지
         #    B 밖이면 쌍 표, 표도 불가(교차 등)면 이전 목표 유지
@@ -169,21 +169,21 @@ class AlignmentCommand:
         ok = torch.isfinite(self.pair_cost[ar, self.target_r, self.target_l])
         table = torch.where(ok, self.pair_waist[ar, self.target_r, self.target_l], self.target_waist)
         prev_waist = self.target_waist.clone()                                      # 바뀌기 전 θ0* (기준 궤적 시계용)
-        self.target_waist = torch.where(keep, self.target_waist, table)
+        torch.where(keep, self.target_waist, table, out=self.target_waist)
         t = arm_t.masked_fill(~arm_valid, 1.0).amin(dim=-1)                         # 가장 가까운 배정 음표 (없으면 1)
-        self.t = t
+        self.t.copy_(t)
 
         # 4) 허리 기준 궤적: θ0*가 바뀌면 s=0, D=남은 시간. θ0*가 안 바뀌면 s += step_dt, D 유지
         changed = (self.target_waist != prev_waist) | self.waist_new
         self.waist_new[:] = False
-        self.waist_s = torch.where(changed, torch.zeros_like(self.waist_s), self.waist_s + self.step_dt)
+        torch.where(changed, torch.zeros_like(self.waist_s), self.waist_s + self.step_dt, out=self.waist_s)
         moved = torch.stack([self.target_l != prev_l, self.target_r != prev_r], dim=1) & arm_valid   # (N, 2) 목표 드럼이 바뀐 손
         t_move = torch.where(moved.any(dim=-1), arm_t.masked_fill(~moved, 1.0).amin(dim=-1), t)       # 바뀐 손의 다음 음표 (없으면 t)
-        self.waist_D = torch.where(changed, (t_move * self.horizon_s).clamp(min=self.step_dt), self.waist_D)
-        self.ref_from = torch.where(changed, self.ref_waist, self.ref_from)
+        torch.where(changed, (t_move * self.horizon_s).clamp(min=self.step_dt), self.waist_D, out=self.waist_D)
+        torch.where(changed, self.ref_waist, self.ref_from, out=self.ref_from)
         tau = (self.waist_s / self.waist_D).clamp(0.0, 1.0)                       # τ = clip((t − t_k) / T_k, 0, 1)
-        self.ref_waist = self.ref_from + (self.target_waist - self.ref_from) * tau ** 3 * (10 - 15 * tau + 6 * tau ** 2)   # s(τ)
-        self.ref_vel = (self.target_waist - self.ref_from) * 30 * tau ** 2 * (1 - tau) ** 2 / self.waist_D               # θ̇0_d = ds/dτ / D
+        self.ref_waist.copy_(self.ref_from + (self.target_waist - self.ref_from) * tau ** 3 * (10 - 15 * tau + 6 * tau ** 2))  # s(τ)
+        self.ref_vel.copy_((self.target_waist - self.ref_from) * 30 * tau ** 2 * (1 - tau) ** 2 / self.waist_D)             # θ̇0_d = ds/dτ / D
 
         # 5) 어깨 yaw 기준 궤적: 끝점 θk* = 양자화된 실제 허리 q0 기준, 그 손 목표 드럼이 바뀌면 직전 θk_d 에서 다시 시작
         q_yaw = joint_pos[:, self.j_yaw]                                  # (N, 2) [오른, 왼]
@@ -192,12 +192,12 @@ class AlignmentCommand:
         moved_yaw = torch.stack([self.target_r != prev_r, self.target_l != prev_l], dim=1) | self.yaw_new[:, None]   # (N, 2) 목표 드럼이 바뀐 손
         self.yaw_new[:] = False
         t_yaw = arm_t.flip(1).masked_fill(~arm_valid.flip(1), 1.0)            # (N, 2) 그 손 다음 음표까지 남은 시간 (없으면 1) [오른, 왼]
-        self.yaw_s = torch.where(moved_yaw, torch.zeros_like(self.yaw_s), self.yaw_s + self.step_dt)
-        self.yaw_D = torch.where(moved_yaw, (t_yaw * self.horizon_s).clamp(min=self.step_dt), self.yaw_D)
-        self.ref_yaw_from = torch.where(moved_yaw, self.ref_yaw, self.ref_yaw_from)
+        torch.where(moved_yaw, torch.zeros_like(self.yaw_s), self.yaw_s + self.step_dt, out=self.yaw_s)
+        torch.where(moved_yaw, (t_yaw * self.horizon_s).clamp(min=self.step_dt), self.yaw_D, out=self.yaw_D)
+        torch.where(moved_yaw, self.ref_yaw, self.ref_yaw_from, out=self.ref_yaw_from)
         tau_yaw = (self.yaw_s / self.yaw_D).clamp(0.0, 1.0)
-        self.ref_yaw = self.ref_yaw_from + self._wrap(yaw_end - self.ref_yaw_from) * tau_yaw ** 3 * (10 - 15 * tau_yaw + 6 * tau_yaw ** 2)   # θk_d
-        self.ref_yaw_vel = self._wrap(self.ref_yaw - prev_ref_yaw) / self.step_dt        # θ̇k_d = θk_d 스텝 차분
+        self.ref_yaw.copy_(self.ref_yaw_from + self._wrap(yaw_end - self.ref_yaw_from) * tau_yaw ** 3 * (10 - 15 * tau_yaw + 6 * tau_yaw ** 2))  # θk_d
+        self.ref_yaw_vel.copy_(self._wrap(self.ref_yaw - prev_ref_yaw) / self.step_dt)     # θ̇k_d = θk_d 스텝 차분
         return self.target()
 
     def _yaw_errors(self, joint_pos: torch.Tensor, drum_pos: torch.Tensor, waist_ref: torch.Tensor) -> torch.Tensor:

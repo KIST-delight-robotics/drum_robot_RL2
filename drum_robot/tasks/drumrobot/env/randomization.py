@@ -33,6 +33,8 @@ class RandomizationCfg:
     pos_noise_std: float = 1.5e-4       # [rad] TMotor 위치 (pos_noise_std = 0 이면 손목 위치 잡음도 끔)
     wrist_pos_noise_std: float = 6e-5   # [rad] 손목(Maxon) 위치 (실기 정지 잡음 6e-5 / 4e-5 이하). 손목 속도는 이 위치의 차분이라 따로 안 넣음
     vel_noise_std: float = 0.06         # [rad/s] TMotor 속도
+    # 드럼 위치 노이즈 (리셋마다, 가우시안 표준편차). 0이면 끔
+    drum_noise_scale: float = 0.02      # [m]
 
 
 class DelayRandomizer:
@@ -102,11 +104,11 @@ class SensorNoise:
 
 
 class DrumRandomizer:
-    # 드럼 재질 (만들 때 한 번) + 드럼 위치 노이즈 (리셋마다). 드럼별 범위·노이즈 크기는 Instruments
-    def __init__(self, drums: RigidObjectCollection, instruments: Instruments, num_envs: int, z_offset: float, device):
+    # 드럼 재질 (만들 때 한 번, 드럼별 범위는 Instruments) + 드럼 위치 노이즈 (리셋마다, cfg.drum_noise_scale)
+    def __init__(self, cfg: RandomizationCfg, drums: RigidObjectCollection, instruments: Instruments, num_envs: int, z_offset: float, device):
         insts = list(instruments.all.values())
         self.drums = drums
-        self.noise_scale = instruments.drum_noise_scale
+        self.noise_scale = cfg.drum_noise_scale
         self.z_offset = z_offset                                                 # 드럼 높이 보정 (로봇 허리 관절 높이) [m]
         self.half_thickness = torch.tensor([inst.thickness / 2 for inst in insts], device=device, dtype=torch.float32)   # (M,)
         e, mu = self._randomize_material(drums, insts, num_envs)                 # 반발계수·마찰 랜덤화: 시작할 때 한 번

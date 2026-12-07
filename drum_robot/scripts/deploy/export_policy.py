@@ -41,7 +41,6 @@ import argparse
 import dataclasses
 import importlib.util
 import json
-import math
 import re
 import sys
 from pathlib import Path
@@ -60,8 +59,13 @@ SPECS_PY = TASK_DIR / "specs.py"
 REWARD_PY = COMP_DIR / "reward.py"
 PLANNER_PY = COMP_DIR / "sticking_planner.py"
 RDS_PY = COMP_DIR / "robotic_drum_score.py"
-HITDET_PY = COMP_DIR / "hit_detector.py"
+MIDI_PY = COMP_DIR / "midi_score_bank.py"
+RANDOM_SCORE_PY = COMP_DIR / "random_score.py"
+IK_PY = COMP_DIR / "ik_solver.py"
+STICK_HIT_PY = COMP_DIR / "stick_hit_detector.py"
+SCORE_PY = COMP_DIR / "score_matcher.py"
 NOTE_PY = COMP_DIR / "note_assigner.py"
+ALIGN_PY = COMP_DIR / "alignment_command.py"
 INIT_PY = COMP_DIR / "robot_initializer.py"
 ENV_PY = TASK_DIR / "drumrobot_env.py"
 ENV_PARTS_PY = sorted((TASK_DIR / "env").glob("*.py"))      # 시뮬레이터 쪽 처리 (관측·행동 규약 포함)
@@ -114,21 +118,6 @@ def load_module(path: Path, name: str):
     sys.modules[name] = mod          # dataclass 데코레이터가 sys.modules 에서 자기 모듈을 찾는다
     spec.loader.exec_module(mod)
     return mod
-
-
-def scalar_from_source(path: Path, field: str) -> float:
-    """`field: type = <숫자>` 또는 `field: type = <숫자>*math.pi/180` 형태의 스칼라를 소스에서 뽑는다.
-
-    해당 파일들은 isaaclab 또는 상대 import 를 쓰므로 모듈로 불러올 수 없어 소스를 읽는다.
-    하드코딩하지 않는 이유: 학습 쪽에서 바꿨을 때 조용히 어긋나는 것을 막는다.
-    """
-    text = path.read_text(encoding="utf-8")
-    m = re.search(rf"^\s*{re.escape(field)}\s*:\s*[\w\[\], ]+\s*=\s*([-+0-9.eE]+)(\s*\*\s*math\.pi\s*/\s*180)?",
-                  text, re.M)
-    if not m:
-        raise RuntimeError(f"{path.name} 에서 '{field}' 를 찾을 수 없습니다")
-    v = float(m.group(1))
-    return math.radians(v) if m.group(2) else v
 
 
 def load_run_params(run_dir: Path) -> dict:
@@ -258,17 +247,22 @@ def build_constants(conv: dict, run: dict) -> dict:
     # ---- 어깨 높이 (정렬 reach 판정용), 허리 기준 ----
     shoulder_z = float(conv["shoulder_z_waist_frame_m"])
 
-    # ---- 스티킹 플래너 상수 (sticking_planner.py 는 torch 만 import 하므로 모듈로 읽는다) ----
+    # ---- 스티킹 플래너 상수: 런 env.yaml 의 planner (2026-12-07 이전 런은 기록이 없어 지금 코드 기본값) ----
     planner_mod = load_module(PLANNER_PY, "drumrobot_sticking_planner")
-    planner_cfg = dataclasses.asdict(planner_mod.StickingPlannerCfg(step_dt=train_step_dt))
+    planner_cfg = dataclasses.asdict(planner_mod.StickingPlannerCfg())
+    if "planner" in run:
+        planner_cfg.update(run["planner"])
+    else:
+        print("[export] 경고: 런 env.yaml 에 planner 가 없음 (예전 런) -> sticking_planner.py 지금 기본값을 씀. 학습 당시 값과 다를 수 있음")
+    planner_cfg["step_dt"] = train_step_dt                                                  # 배포 상수에는 정책 주기도 같이 (예전 형식 유지)
     missing = [n for n in drum_names if n not in planner_cfg["role_cost"]]
     if missing:
         raise RuntimeError(f"role_cost 에 없는 악기: {missing}")
     planner_cfg["role_cost"] = {n: list(planner_cfg["role_cost"][n]) for n in drum_names}   # 드럼 인덱스 순서로
 
-    # ---- 정렬 상수 (reward.py 는 상대 import 라 소스에서 뽑는다) ----
-    align = {f: scalar_from_source(REWARD_PY, f)
-             for f in ("w_waist", "w_yaw", "w1", "w2", "k_time", "waist_step_deg", "reach_ratio")}
+    # ---- 정렬 상수: 런 env.yaml (목표 = alignment.*, 보상 가중치 = reward.align.*. 2026-12-07 이전 런은 전부 reward.align.*) ----
+    align = {f: float(run_value(run, f"reward.align.{f}")) for f in ("w_waist", "w_yaw", "k_time")}
+    align.update({f: float(run_value(run, (f"alignment.{f}", f"reward.align.{f}"))) for f in ("w1", "w2", "waist_step_deg", "reach_ratio")})
     align["l_waist_to_shoulder_m"] = pl.waist / 2
     align["arm_max_length_m"] = pl.upper_arm + pl.lower_arm + pl.stick
     align["d_th_m"] = align["reach_ratio"] * align["arm_max_length_m"]
@@ -277,20 +271,19 @@ def build_constants(conv: dict, run: dict) -> dict:
     align["part_length_m"] = dataclasses.asdict(pl)
 
     # ---- 악보 (RDS) ----
-    max_lookahead_s = scalar_from_source(RDS_PY, "max_lookahead_s")
-    num_hits = int(scalar_from_source(RDS_PY, "num_hits"))
+    max_lookahead_s = float(run_value(run, "rds.max_lookahead_s"))
+    num_hits = int(run_value(run, "rds.num_hits"))
     if num_hits != NUM_HITS:
         raise RuntimeError(f"num_hits 가 {NUM_HITS} 이 아닙니다: {num_hits}")
     max_lookahead_step = int(max_lookahead_s / train_step_dt)          # env __init__ 와 같은 식 (int 절삭)
-    max_match_window_s = scalar_from_source(HITDET_PY, "max_match_window_s")
+    max_match_window_s = float(run_value(run, ("score_matcher.max_match_window_s", "hit_detector.max_match_window_s")))   # 런 값 (2026-12-07 이전 런은 hit_detector)
     hit_window_step = round(max_match_window_s / train_step_dt)        # env: round(...)
 
     # ---- 학습 시작 자세 (실기 START 자세와 비교할 근거) ----
     start_pose = {
-        "height_above_drum_m": scalar_from_source(INIT_PY, "height_above_drum"),
-        "joint_noise_scale_rad": scalar_from_source(INIT_PY, "joint_noise_scale"),
-        "wrist_deg": 25.0,     # robot_initializer.py theta7/theta8 (소스 고정값)
-        "note": "드럼 쌍 (왼손, 오른손) 위 height_above_drum 에 팁을 두는 IK 자세 + 관절 노이즈. 쌍 목록은 robot_initializer.py drum_pairs",
+        "joint_noise_scale_rad": float(run_value(run, "robot_initializer.joint_noise_scale")),
+        "wrist_stay_deg": float(run_value(run, "robot_initializer.wrist_stay_deg")),
+        "note": "드럼 쌍 (왼손, 오른손) 실기 타격점 (hit_points) 에 팁을 두는 IK 자세 + 손목 대기 각도 + 허리·어깨 yaw 노이즈. 쌍 목록은 robot_initializer.drum_pairs",
     }
 
     return dict(
@@ -471,7 +464,7 @@ def main() -> int:
     if int(run.get("observation_space", 0) if isinstance(run.get("observation_space"), int) else 0) not in (0, OBS_DIM):
         print(f"      !! 런의 observation_space 가 {OBS_DIM} 이 아닙니다: {run.get('observation_space')}")
 
-    drift = warn_source_drift(run_dir, [SPECS_PY, REWARD_PY, PLANNER_PY, RDS_PY, HITDET_PY, NOTE_PY, INIT_PY, ENV_PY, *ENV_PARTS_PY, ENV_CFG_PY])
+    drift = warn_source_drift(run_dir, [SPECS_PY, REWARD_PY, PLANNER_PY, RDS_PY, MIDI_PY, RANDOM_SCORE_PY, STICK_HIT_PY, SCORE_PY, NOTE_PY, ALIGN_PY, INIT_PY, IK_PY, ENV_PY, *ENV_PARTS_PY, ENV_CFG_PY])
     if drift:
         print(f"      !! 경고 — 런 시작 이후 수정된 소스: {', '.join(drift)}")
         print(f"         이 파일에서 읽는 상수가 체크포인트와 어긋날 수 있습니다.")

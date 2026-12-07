@@ -50,6 +50,7 @@ simulation_app = app_launcher.app
 
 # ---- Isaac Sim 실행 후에만 import 가능 ----
 import math
+import types
 import time
 
 import torch                                                    # pyright: ignore[reportMissingImports]
@@ -61,7 +62,7 @@ from drum_robot.tasks.drumrobot.drumrobot_cfg import DrumRobotEnvCfg
 from drum_robot.tasks.drumrobot.drumrobot_env import DrumRobotEnv
 from drum_robot.tasks.drumrobot.specs import Instruments, RobotSpec
 from drum_robot.tasks.drumrobot.components.ik_solver import IKSolver
-from drum_robot.tasks.drumrobot.components.sticking_planner import StickingPlanner, StickingPlannerCfg
+from drum_robot.tasks.drumrobot.components.sticking_planner import StickingPlanner
 
 NAMES = list(Instruments().all.keys())
 L, R = 0, 1
@@ -132,10 +133,11 @@ class Drummer:
 
         # 손 배정: sticking_planner 지금 코드 그대로
         self.planner = StickingPlanner(
-            cfg=StickingPlannerCfg(step_dt=self.dt),
+            cfg=env.cfg.planner,
+            step_dt=self.dt,
             drum_names=NAMES,
             num_events=env.rds.cfg.num_hits,
-            max_lookahead_step=env.rds.env.max_lookahead_step,
+            max_lookahead_step=env.rds.max_lookahead_step,
             episode_length_step=env.episode_length_step,
             num_envs=self.N,
             device=self.dev,
@@ -148,18 +150,18 @@ class Drummer:
 
         # 판정 결과 가로채기 (환경 코드는 그대로)
         self.result = None
-        orig = env.hit_detector.step
-        def wrapped(*a, **kw):
-            self.result = orig(*a, **kw)
-            return self.result
-        env.hit_detector.step = wrapped
+        orig = env.score_matcher.step
+        def wrapped(hits, steps):
+            score = orig(hits, steps)
+            self.result = types.SimpleNamespace(**vars(hits), **vars(score))   # 스틱 타격 + 채점 결과를 한 이름공간으로
+            return score
+        env.score_matcher.step = wrapped
 
         # 행동 처리 = 절대 관절 각도 (이 스크립트 안에서만)
         def pre(q_des):
             env.action.actions = q_des.clone()
             env.target_joint_pos = env.robot_interface.to_usd_target(q_des)
-            env._substep = 0                                    # 환경의 원래 함수가 하던 물리 스텝별 접촉 지점 기록 초기화
-            env.substep_record.begin()
+            env._substep = 0                                    # 환경의 원래 함수가 하던 물리 스텝 번호 초기화
         env._pre_physics_step = pre
 
         # 배정 표시 공 (왼팔 파랑, 오른팔 초록)
@@ -185,8 +187,8 @@ class Drummer:
         torch.manual_seed(seed)
         env.reset()
         if args_cli.score == "midi":
-            env.rds.reset(env_ids=self.ar, score_ratio=1.0, selection_strength=0.0)
-            env.hit_detector.reset(env_ids=self.ar, rds=env.rds.get_rds())
+            env.rds.reset(self.ar)
+            env.score_matcher.reset(self.ar, env.rds.get_rds())
         if args_cli.score == "pattern":
             # 악보 텐서만 패턴으로 바꾸고 판정 초기화 (환경 코드는 그대로)
             names = list(PATTERNS) if args_cli.pattern == "all" else [args_cli.pattern]
@@ -197,11 +199,11 @@ class Drummer:
                     for d in drums:
                         rds[e, round(t / self.dt), NAMES.index(d)] = 1
             env.rds.rds = rds
-            env.hit_detector.reset(env_ids=self.ar, rds=env.rds.get_rds())
+            env.score_matcher.reset(self.ar, env.rds.get_rds())
         self.planner.reset()
         self.note_log = []
 
-        start = env.reward_computer.alignment.prev_drum.clone()        # (N, 2) [왼, 오] 시작 자세 드럼
+        start = env.align_cmd.prev_drum.clone()        # (N, 2) [왼, 오] 시작 자세 드럼
         top = self.drum_top_ik()
         self.seg_from = top[self.ar[:, None], start] + self.hit_off                    # (N, 2, 3) 구간 시작점
         self.w_prev = torch.full((self.N, 2), STAY_DEG, device=self.dev)              # 직전에 명령한 손목 오프셋 [deg]
@@ -276,13 +278,13 @@ class Drummer:
     def step(self, stats: "Stats"):
         env = self.env
         steps = env.steps.clone()
-        al = env.reward_computer.alignment
+        al = env.align_cmd
 
         # 1) 손 배정 (sticking_planner 그대로)
         next_hits = env.rds.get_next_hits(steps)
         tip = env.sensing.tip_position()
-        out = self.planner.schedule(steps, next_hits, tip, self.tip_velocity(), env.drum_pos, self.last_hit_step)
-        ev_arm, ev_off = out[5], out[6]
+        plan = self.planner.schedule(steps, next_hits, tip, self.tip_velocity(), env.drum_pos, self.last_hit_step)
+        ev_arm, ev_off = plan.ev_arm, plan.ev_off
         nd, nt = self.next_notes(ev_arm, ev_off, steps)
         self.log_notes(ev_arm, ev_off, steps)
 

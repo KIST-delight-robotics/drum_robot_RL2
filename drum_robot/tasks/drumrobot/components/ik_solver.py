@@ -5,20 +5,27 @@
 from __future__ import annotations
                 # 실제 패키지 누락이 아니라 Isaac Sim이 런타임에서 import path를 추가하는 구조 때문
 import torch    # pyright: ignore[reportMissingImports]
-import math
 
-from ..specs import PartLength
+from ..specs import PartLength, RobotSpec
 
 class IKSolver:
     def __init__(self, device: torch.device | str):
 
         self.device = torch.device(device)
 
+        spec = RobotSpec()
+        ik_to_name = {i: n for n, i in spec.joint_name_to_ik_result_idx.items()}
+        self.limit = [spec.joint_limit[ik_to_name[i]] for i in range(9)]   # IK 결과 순서 관절 제한 (로봇 관절각) [rad]
         part_length = PartLength()
         self.upper_arm = torch.tensor(part_length.upper_arm, device=self.device, dtype=torch.float32)
         self.lower_arm = torch.tensor(part_length.lower_arm, device=self.device, dtype=torch.float32)
         self.stick = torch.tensor(part_length.stick, device=self.device, dtype=torch.float32)
         self.waist = torch.tensor(part_length.waist, device=self.device, dtype=torch.float32)
+
+    def _mark_out_of_limit(self, err: torch.Tensor, theta: torch.Tensor, i: int) -> torch.Tensor:
+        # IK 결과 i 번째 관절각이 관절 제한 밖이면 err = 1
+        low, high = self.limit[i]
+        return torch.where((theta < low) | (theta > high), torch.ones_like(err), err)
 
     def _get_length(self, theta: torch.Tensor) -> torch.Tensor:
 
@@ -66,17 +73,13 @@ class IKSolver:
         theta01 = torch.atan2(YR - shoulderYR, XR - shoulderXR)
         theta1 = theta01 - theta0
 
-        # theta1 range: 0 ~ 150deg
-        bad1 = (theta1 < 0.0) | (theta1 > 150.0 * math.pi / 180.0)
-        err = torch.where(bad1, torch.ones_like(err), err)
+        err = self._mark_out_of_limit(err, theta1, 1)
 
         # ---- q2 ----
         theta02 = torch.atan2(YL - shoulderYL, XL - shoulderXL)
         theta2 = theta02 - theta0
 
-        # theta2 range: 30deg ~ 180deg
-        bad2 = (theta2 < 30.0 * math.pi / 180.0) | (theta2 > math.pi)
-        err = torch.where(bad2, torch.ones_like(err), err)
+        err = self._mark_out_of_limit(err, theta2, 2)
 
         # =========================
         # Right arm geometry
@@ -97,9 +100,7 @@ class IKSolver:
         theta34 = torch.atan2(torch.sqrt(torch.clamp(r2_r, min=0.0)), zeta_r)
         theta3 = theta34 - torch.atan2(L2_R * torch.sin(theta4), L1 + L2_R * torch.cos(theta4))
 
-        # theta3 range: -60 ~ 90deg
-        bad3 = (theta3 < -60.0 * math.pi / 180.0) | (theta3 > 90.0 * math.pi / 180.0)
-        err = torch.where(bad3, torch.ones_like(err), err)
+        err = self._mark_out_of_limit(err, theta3, 3)
 
         # =========================
         # Left arm geometry
@@ -119,21 +120,15 @@ class IKSolver:
         theta56 = torch.atan2(torch.sqrt(torch.clamp(r2_l, min=0.0)), zeta_l)
         theta5 = theta56 - torch.atan2(L2_L * torch.sin(theta6), L1 + L2_L * torch.cos(theta6))
 
-        # theta5 range: -60 ~ 90deg
-        bad5 = (theta5 < -60.0 * math.pi / 180.0) | (theta5 > 90.0 * math.pi / 180.0)
-        err = torch.where(bad5, torch.ones_like(err), err)
+        err = self._mark_out_of_limit(err, theta5, 5)
 
         # adjust theta4/theta6 by stick geometry
         theta4 = theta4 - self._get_theta(theta7)
         theta6 = theta6 - self._get_theta(theta8)
 
-        # theta4 range: 0 ~ 140deg
-        bad4 = (theta4 < 0.0) | (theta4 > 140.0 * math.pi / 180.0)
-        err = torch.where(bad4, torch.ones_like(err), err)
+        err = self._mark_out_of_limit(err, theta4, 4)
 
-        # theta6 range: 0 ~ 140deg
-        bad6 = (theta6 < 0.0) | (theta6 > 140.0 * math.pi / 180.0)
-        err = torch.where(bad6, torch.ones_like(err), err)
+        err = self._mark_out_of_limit(err, theta6, 6)
 
         out = torch.stack(
             [theta0, theta1, theta2, theta3, theta4, theta5, theta6, theta7, theta8],

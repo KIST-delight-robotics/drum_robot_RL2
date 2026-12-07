@@ -75,13 +75,14 @@ class Runner:
         self.last = {"hit": empty, "contact": empty}
 
         # 타격·접촉 결과 가로채기 (환경 코드는 그대로)
-        orig = env.hit_detector.step
-        def wrapped(contact_force, steps):
-            r = orig(contact_force, steps)
-            self.last["hit"] = r.hit_per_arm[0]         # (2, M)
-            self.last["contact"] = r.contact[0]         # (2, M)
+        orig = env.stick_hit.step
+        eps = env.cfg.stick_hit.contact_force_eps
+        def wrapped(*a, **kw):
+            r = orig(*a, **kw)
+            self.last["hit"] = r.hit_per_arm[0]                                         # (2, M)
+            self.last["contact"] = kw["contact_force"][0, -1].norm(dim=-1) > eps        # (2, M) 마지막 물리 스텝 접촉
             return r
-        env.hit_detector.step = wrapped
+        env.stick_hit.step = wrapped
 
     def wrist_step(self, a_left, a_right):
         # 손목만 행동, 나머지 관절은 0 (목표 유지)
@@ -100,7 +101,7 @@ class Runner:
         # 손별 스틱 표면과 직전 드럼 윗면 사이 간격 [m] (0이면 닿음)
         env = self.env
         tip = env.sensing.tip_position()[0]                # (2, 3)
-        drum = env.reward_computer.alignment.prev_drum[0]                           # (2,) [왼손, 오른손]
+        drum = env.align_cmd.prev_drum[0]                           # (2,) [왼손, 오른손]
         return tip[:, 2] - STICK_RADIUS - env.drum_pos[0, drum, 2]
 
     def tip(self):
@@ -154,7 +155,7 @@ def main():
     r = Runner(env)
     env.reset()
     goal = args_cli.hover / 100.0
-    prev = env.reward_computer.alignment.prev_drum[0].tolist()
+    prev = env.align_cmd.prev_drum[0].tolist()
     print(f"[hover] 직전 드럼: 왼손 {NAMES[prev[L]]}, 오른손 {NAMES[prev[R]]} / 떠 있을 간격 {args_cli.hover:.1f} cm")
 
     # 1) 자리 잡기: 양손 팁을 직전 드럼 위 goal 간격으로

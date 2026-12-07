@@ -150,7 +150,7 @@ class Runner:
         return torch.zeros((self.env.num_envs, 9), device=self.env.device)
 
     def start_drum(self):
-        return self.env.reward_computer.alignment.prev_drum      # (N, 2) 손별 직전 드럼 [왼손, 오른손]
+        return self.env.align_cmd.prev_drum      # (N, 2) 손별 직전 드럼 [왼손, 오른손]
 
     def gap(self):
         # 손별 스틱 표면 - 직전 드럼 윗면 [m]

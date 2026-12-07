@@ -64,14 +64,13 @@ def use_absolute_joint_targets(env: DrumRobotEnv):
     def _pre_physics_step(actions):
         env.action.actions = actions.clone()
         env.target_joint_pos = env.robot_interface.to_usd_target(actions)
-        env._substep = 0                                    # 환경의 원래 함수가 하던 물리 스텝별 접촉 지점 기록 초기화
-        env.substep_record.begin()
+        env._substep = 0                                    # 환경의 원래 함수가 하던 물리 스텝 번호 초기화
     env._pre_physics_step = _pre_physics_step
 
 
 def yaw_targets(env: DrumRobotEnv, q0: torch.Tensor):
     # 정렬 보상과 같은 식: 현재 허리 q0 기준 목표 어깨 yaw
-    ar = env.reward_computer.alignment
+    ar = env.align_cmd
     idx = torch.arange(env.num_envs, device=env.device)
     pR = env.drum_pos[idx, ar.target_r, :2]
     pL = env.drum_pos[idx, ar.target_l, :2]
@@ -83,19 +82,20 @@ def yaw_targets(env: DrumRobotEnv, q0: torch.Tensor):
 def main():
     env = make_env()
     use_absolute_joint_targets(env)
-    ar = env.reward_computer.alignment
+    ar = env.align_cmd                                  # 정렬 목표 (목표 허리·드럼)
     jw, jr, jl = ar.j_waist, ar.j_r, ar.j_l
     dt = env.step_dt
     M = len(NAMES)
 
     # 보상 값 가로채기 (환경 코드는 그대로)
     last = {}
-    orig_compute = ar.compute
+    rw = env.reward_computer.alignment                  # 정렬 보상
+    orig_compute = rw.compute
     def compute(*a, **kw):
         reward, log = orig_compute(*a, **kw)
         last["reward"], last["log"] = reward, log
         return reward, log
-    ar.compute = compute
+    rw.compute = compute
 
     print(f"[align] 모드 = {args_cli.mode}")
     for ep in range(args_cli.episodes):

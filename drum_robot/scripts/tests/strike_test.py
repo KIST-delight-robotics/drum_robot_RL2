@@ -103,7 +103,7 @@ def make_env() -> DrumRobotEnv:
 
 def fix_test_conditions(env: DrumRobotEnv):
     # (a) 드럼 위치 노이즈 제거
-    env.instruments.drum_noise_scale = 0.0
+    env.drum_rand.noise_scale = 0.0
 
     # (b) 시작 자세 고정 + 관절 노이즈 제거
     init = env.robot_initializer

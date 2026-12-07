@@ -50,6 +50,8 @@ cfg.viewer.origin_type = "env"          # 카메라를 env 원점 기준으로
 cfg.viewer.env_index = args_cli.env
 cfg.viewer.eye = (0.0, -1.3, 2.0)       # 로봇 뒤 위 (드럼은 +y 쪽)
 cfg.viewer.lookat = (0.1, 0.5, 0.8)
+if args_cli.clean:
+    cfg.randomization.drum_noise_scale = 0.0    # 드럼 위치 노이즈 끔
 env = DrumRobotEnv(cfg=cfg)
 
 names = list(Instruments().all.keys())
@@ -64,8 +66,6 @@ if args_cli.pair:
         raise SystemExit(f"[start_pose_view] 쌍 ({l_name}, {r_name}) 이 drum_pairs 에 없음: {pairs}")
     fixed = pairs.index((l_name, r_name))
 
-if args_cli.clean:
-    env.instruments.drum_noise_scale = 0.0      # 드럼 위치 노이즈 끔
 
 
 def reset_init_pos(env_ids):

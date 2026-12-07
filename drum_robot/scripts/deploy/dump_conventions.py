@@ -75,7 +75,7 @@ def main(env_cfg, agent_cfg):
     frozen_names = [resolved[i] for i in u.action.frozen_ids]
 
     # ---- 정렬 상수: 어깨 높이 (env 프레임 -> 허리 기준) ----
-    al = u.reward_computer.alignment
+    al = u.align_cmd
     shoulder_z_env = float(al.z_s)
     shoulder_z_waist = shoulder_z_env - z_off
 
@@ -114,9 +114,9 @@ def main(env_cfg, agent_cfg):
         "alignment_l_m": float(al.l),
 
         "step_dt": float(u.step_dt),
-        "max_lookahead_step": int(u.rds.env.max_lookahead_step),
+        "max_lookahead_step": int(u.rds.max_lookahead_step),
         "num_hits": int(u.rds.cfg.num_hits),
-        "hit_window_step": int(u.hit_detector.max_window),
+        "hit_window_step": int(u.score_matcher.max_window),
         "episode_length_step": int(u.episode_length_step),
 
         "reset_pose_probe": {

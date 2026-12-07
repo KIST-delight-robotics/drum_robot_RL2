@@ -8,7 +8,7 @@ action.py          행동 -> 누적 관절 목표 (정책 인터페이스: 실�
 motor.py           실기 모터 경로: 관절각 <-> 모터각, 엔코더·명령 해상도, 명령 지연
 randomization.py   도메인 랜덤화: 명령 지연 값, 외란 토크, 드럼 재질, 드럼 위치 노이즈 (학습에서만, 배포 코드와 무관)
 sensing.py         스틱 끝 위치·속도, 접촉 지점, 드럼 접촉력, 자기 충돌 (센서·로봇 상태 읽기)
-substep_record.py  물리 스텝별 기록 (HitDetector 입력)
+substep_record.py  물리 스텝별 기록 (StickHitDetector 입력)
 observation.py     관측: 노이즈·양자화·손목 차분 속도, 목표 각도, 정규화·묶기
 visualizer.py      화면 표시 (다음 음표·타격 마커)
 """

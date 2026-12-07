@@ -6,10 +6,13 @@ from isaaclab.sim import SimulationCfg, PhysxCfg    # pyright: ignore[reportMiss
 from isaaclab.utils import configclass              # pyright: ignore[reportMissingImports]
 import isaaclab.sim as sim_utils                    # pyright: ignore[reportMissingImports]
 
-from .components.hit_detector import HitDetectorCfg
+from .components.score_matcher import ScoreMatcherCfg
+from .components.stick_hit_detector import StickHitCfg
 from .components.reward import RewardCfg
 from .components.robot_initializer import RobotInitializerCfg
+from .components.alignment_command import AlignmentCommandCfg
 from .components.robotic_drum_score import RDSCfg
+from .components.sticking_planner import StickingPlannerCfg
 from .env.action import ActionCfg
 from .env.motor import RobotMotorsCfg
 from .env.observation import ObservationCfg
@@ -37,8 +40,11 @@ class DrumRobotEnvCfg(DirectRLEnvCfg):
     motors: RobotMotorsCfg = RobotMotorsCfg()               # 실기 모터 9개: 종류·방향·0점, 종류별 해상도 (env/motor.py)
     randomization: RandomizationCfg = RandomizationCfg()    # 도메인 랜덤화: 명령 지연, 외란 토크, 측정 잡음 (env/randomization.py)
     observation: ObservationCfg = ObservationCfg()          # 관측 정규화 (env/observation.py)
-    hit_detector: HitDetectorCfg = HitDetectorCfg()         # 타격 판정·매칭 (components/hit_detector.py)
+    stick_hit: StickHitCfg = StickHitCfg()                  # 스틱 타격 판정 (components/stick_hit_detector.py)
+    score_matcher: ScoreMatcherCfg = ScoreMatcherCfg()      # 악보 채점 (components/score_matcher.py)
     rds: RDSCfg = RDSCfg()                                  # 악보 (components/robotic_drum_score.py)
+    planner: StickingPlannerCfg = StickingPlannerCfg()      # 손 배정 (components/sticking_planner.py)
+    alignment: AlignmentCommandCfg = AlignmentCommandCfg()  # 정렬 목표 (components/alignment_command.py)
     reward: RewardCfg = RewardCfg()                         # 보상 (components/reward.py)
     robot_initializer: RobotInitializerCfg = RobotInitializerCfg()   # 시작 자세 (components/robot_initializer.py)
     visualizer: VisualizerCfg = VisualizerCfg()             # 화면 표시 (env/visualizer.py, 학습 기본 꺼짐)

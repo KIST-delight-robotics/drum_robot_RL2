@@ -127,13 +127,14 @@ def main(env_cfg, agent_cfg):
     # 제어 지연 DR 끄기 (2026-10-26 17:11 에 env 에 추가된 기능. 골든은 결정적이어야 하고, 15-18-20 런은 지연 없이 학습됨)
     env_cfg.randomization.delay_steps_min = 0
     env_cfg.randomization.delay_steps_max = 0
+    env_cfg.randomization.drum_noise_scale = 0.0       # 드럼 위치 노이즈 끔
 
     env = gym.make(args_cli.task, cfg=env_cfg, render_mode=None)
     u = env.unwrapped
     ri = u.robot_interface
-    al = u.reward_computer.alignment
+    al = u.align_cmd
     T, M, dt = u.episode_length_step, u.drum_pos.shape[1], float(u.step_dt)
-    L, K = int(u.rds.env.max_lookahead_step), int(u.rds.cfg.num_hits)
+    L, K = int(u.rds.max_lookahead_step), int(u.rds.cfg.num_hits)
     z_off = float(env_cfg.drum_scene.robot_waist_joint_offset_z)
     drum_names = list(u.instruments.all.keys())
 
@@ -142,14 +143,13 @@ def main(env_cfg, agent_cfg):
     song_events = []
     for t, drums in events:
         s = round(t / dt)
-        if s >= T - u.hit_detector.max_window:
+        if s >= T - u.score_matcher.max_window:
             raise SystemExit(f"곡 시각이 에피소드 끝을 넘음: {t:.3f}s")
         song[s, drums] = 1
         song_events.append({"bin": s, "t_s": s * dt, "drums": drums})
-    u.rds._reset_random = lambda env_ids: song[None].expand(len(env_ids), -1, -1).clone()
+    u.rds.set_fixed_score(song)
 
-    # ---- 조건 고정: 드럼 노이즈 0, 시작 자세 = START_PAIR (관절 노이즈 0) ----
-    u.instruments.drum_noise_scale = 0.0
+    # ---- 조건 고정: 시작 자세 = START_PAIR (관절 노이즈 0). 드럼 노이즈는 위 cfg 에서 0 ----
     init = u.robot_initializer
     k = init.cfg.drum_pairs.index(START_PAIR)
     init.reset_init_pos = lambda env_ids: (init.pos_angle[k].expand(len(env_ids), -1).clone(),
@@ -160,9 +160,9 @@ def main(env_cfg, agent_cfg):
     orig_schedule = u.hands.planner.schedule
     def schedule(*a, **kw):
         out = orig_schedule(*a, **kw)
-        plan_box["ev_arm"] = out[5].clone()
-        plan_box["ev_off"] = out[6].clone()
-        plan_box["total"] = out[7]["total"].clone()
+        plan_box["ev_arm"] = out.ev_arm.clone()
+        plan_box["ev_off"] = out.ev_off.clone()
+        plan_box["total"] = out.cost["total"].clone()
         return out
     u.hands.planner.schedule = schedule
 
@@ -225,7 +225,7 @@ def main(env_cfg, agent_cfg):
             "prev_drum": fi(al.prev_drum),
             "arm_drum": fi(u.hands.drum), "arm_t": f(u.hands.t), "arm_valid": fi(u.hands.valid),
             "last_hit_step": fi(u.hands.last_hit_step),
-            "virtual_hit": fi(u.hands.virtual_hits(u.hit_detector, u.steps).any(dim=-1)),      # 이번 스텝 가상 타격 [왼, 오른]
+            "virtual_hit": fi(u.hands.virtual_hits(u.score_matcher, u.steps).any(dim=-1)),      # 이번 스텝 가상 타격 [왼, 오른]
             "tip_vel": f(u.sensing.tip_velocity()),                  # (2,3) 팁 속도 [m/s] 플래너 입력 (바디 속도 기반, 허리 기준과 동일)
             "ev_arm": fi(plan_box["ev_arm"]) if plan_box else [],   # (K*M) 0 왼 / 1 오른 / -1
             "ev_off": fi(plan_box["ev_off"]) if plan_box else [],   # (K) 이벤트까지 남은 스텝

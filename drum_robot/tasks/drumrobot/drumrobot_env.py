@@ -2,7 +2,6 @@ from __future__ import annotations
                                                                 # 실제 패키지 누락이 아니라 Isaac Sim이 런타임에서 import path를 추가하는 구조 때문
 import torch                                                    # pyright: ignore[reportMissingImports]
 from typing import Sequence
-import math
 
 import numpy as np                                              # pyright: ignore[reportMissingImports]
 import gymnasium as gym                                         # pyright: ignore[reportMissingImports]
@@ -10,13 +9,14 @@ import gymnasium as gym                                         # pyright: ignor
 from isaaclab.envs import DirectRLEnv                           # pyright: ignore[reportMissingImports]
 
 from .drumrobot_cfg import DrumRobotEnvCfg
-from .specs import EnvRuntimeSpec, Instruments, RobotSpec
+from .specs import Instruments, RobotSpec
 from .env.robot_interface import RobotInterface
 from .components.robotic_drum_score import RDS
-from .components.hit_detector import HitDetector
+from .components.stick_hit_detector import StickHitDetector
+from .components.score_matcher import ScoreMatcher
 from .components.reward import RewardComputer
+from .components.alignment_command import AlignmentCommand
 from .components.robot_initializer import RobotInitializer
-from .components.sticking_planner import StickingPlannerCfg
 from .components.note_assigner import NoteAssigner
 from .env.visualizer import Visualizer
 from .env.scene import DrumScene
@@ -54,22 +54,19 @@ class DrumRobotEnv(DirectRLEnv):
         # ---- 드럼 ----
         self.instruments = Instruments()
         M = len(self.instruments.all)
-        self.drum_rand = DrumRandomizer(self.drums, self.instruments, N, self.cfg.drum_scene.robot_waist_joint_offset_z, self.device)   # 재질 (여기서 한 번), 위치 노이즈 (리셋마다)
+        self.drum_rand = DrumRandomizer(self.cfg.randomization, self.drums, self.instruments, N, self.cfg.drum_scene.robot_waist_joint_offset_z, self.device)   # 재질 (여기서 한 번), 위치 노이즈 (리셋마다)
         self.drum_pos = self.drum_rand.pos                                    # (N, M, 3) 지금 드럼 윗면 중심 (env 좌표), 리셋 때 내용만 덮어씀
 
         # ---- components ----
-        hit_detector_cfg, rds_cfg = self.cfg.hit_detector, self.cfg.rds
+        score_cfg, rds_cfg = self.cfg.score_matcher, self.cfg.rds
         max_lookahead_step = int(rds_cfg.max_lookahead_s / self.step_dt)
-        env_specs = EnvRuntimeSpec(
-            num_envs=N,
-            episode_length_step=self.episode_length_step,
-            max_lookahead_step=max_lookahead_step,
-            hit_window_step=round(hit_detector_cfg.max_match_window_s / self.step_dt),     # 최대 매칭 범위 [스텝]
-            step_dt=self.step_dt,
-        )
+        hit_window_step = round(score_cfg.max_match_window_s / self.step_dt)                 # 최대 매칭 범위 [스텝]
         self.robot_interface = RobotInterface(self.robot, self.device)                       # 관절 읽고 쓰기 (로봇 관절각)
-        self.rds = RDS(device=self.device, cfg=rds_cfg, env=env_specs)                        # 악보
-        self.hit_detector = HitDetector(device=self.device, cfg=hit_detector_cfg, env=env_specs)   # 실제 타격 판정 + 악보 매칭
+        self.rds = RDS(rds_cfg, N, M, self.episode_length_step, max_lookahead_step, self.step_dt, hit_window_step, self.device)   # 악보
+        self.stick_hit = StickHitDetector(self.cfg.stick_hit, N, M, self.cfg.decimation, self.step_dt,
+                                          score_cfg.wrist_down_max_s, self.device)                   # 스틱 타격 판정 (물리)
+        self.score_matcher = ScoreMatcher(score_cfg, N, M, self.episode_length_step, hit_window_step,
+                                          self.step_dt, self.cfg.decimation, self.device)            # 악보 채점
 
         # ---- 행동 -> 관절 목표 ----
         ctrl_joint_names = self.robot_interface.ctrl_joint_names
@@ -101,22 +98,20 @@ class DrumRobotEnv(DirectRLEnv):
         self.sensing = StickSensing(self.robot, self.contact_L, self.contact_R, self.self_contacts, self.self_kind,
                                     self.wrist_body_ids, robot_spec.tip_offset_left, robot_spec.tip_offset_right,
                                     self.scene.env_origins, self.device)
-        self.substep_record = SubstepRecord(N, self.cfg.decimation, M, self.device)
+        self.substep_record = SubstepRecord(N, self.cfg.decimation, self.device)
         self._substep = 0                                                                # 이번 정책 스텝에서 몇 번째 물리 스텝인지
 
         # ---- 시작 자세, 보상 ----
         self.robot_initializer = RobotInitializer(device=self.device, cfg=self.cfg.robot_initializer, ctrl_joint_names=ctrl_joint_names)
-        # 허리 목표의 거리 조건에 어깨 높이가 필요 (허리·yaw 회전과 무관한 상수)
+        # 정렬 목표 허리의 거리 조건에 어깨 높이가 필요 (허리·yaw 회전과 무관한 상수)
         shoulder_z = (self.robot.data.body_pos_w[0, self.shoulder_body_ids, 2] - self.scene.env_origins[0, 2]).mean().item()
         print(f"[DrumRobotEnv] 어깨 높이 z_S = {shoulder_z:.3f} m (env 좌표)")
-        hp = self.robot_initializer.cfg.hit_points
-        wrist_hit = torch.tensor([[math.radians(hp[n][3]), math.radians(hp[n][1])] for n in self.instruments.all],
-                                 device=self.device)                                     # (M, 2) 드럼별 실기 타격 손목 각도 [rad] [왼손, 오른손]
-        self.reward_computer = RewardComputer(device=self.device, cfg=self.cfg.reward, env=env_specs, joint_names=ctrl_joint_names,
-                                              shoulder_z=shoulder_z, wrist_hit=wrist_hit)
+        self.align_cmd = AlignmentCommand(self.cfg.alignment, ctrl_joint_names, N, M, self.step_dt, max_lookahead_step,
+                                          shoulder_z, self.device)                       # 정렬 목표 (보상·관측이 읽음)
+        self.reward_computer = RewardComputer(self.cfg.reward, ctrl_joint_names, N, self.device)
 
         # ---- 손 배정 (스티킹 플래너): 손별 다음 음표 -> 가상 타격의 담당 손, 정렬 보상, 관측 ----
-        self.hands = NoteAssigner(StickingPlannerCfg(step_dt=self.step_dt), list(self.instruments.all.keys()), rds_cfg.num_hits,
+        self.hands = NoteAssigner(self.cfg.planner, self.step_dt, list(self.instruments.all.keys()), rds_cfg.num_hits,
                                   max_lookahead_step, self.episode_length_step, N, self.device)
 
         # ---- 관측 ----
@@ -139,7 +134,7 @@ class DrumRobotEnv(DirectRLEnv):
             ),
         )
         self.visualizer = Visualizer(self.cfg.visualizer, list(self.instruments.all.keys()), N,
-                                     near_time=env_specs.hit_window_step / (env_specs.max_lookahead_step - 1))
+                                     near_time=hit_window_step / (max_lookahead_step - 1))
 
     def _setup_scene(self):
         parts = DrumScene(self.cfg.drum_scene, self.scene, self.device)
@@ -154,7 +149,6 @@ class DrumRobotEnv(DirectRLEnv):
         self.target_joint_pos = self.robot_interface.to_usd_target(self.motors.command_pos(target_q))
 
         self._substep = 0
-        self.substep_record.begin()
 
         if torch.isnan(self.action.actions).any():
             raise RuntimeError("NaN actions")
@@ -167,7 +161,6 @@ class DrumRobotEnv(DirectRLEnv):
             tip_vz=self.sensing.tip_velocity()[..., 2],
             wrist_vel=-self.robot_interface.joint_vel()[:, self.wrist_ids],   # 내려치는 방향 + (손목 각도는 드는 쪽이 +)
             wrist_pos=self.robot_interface.joint_pos()[:, self.wrist_ids],
-            prev_contact_from_tip=self.sensing.contact_from_tip() if i > 0 else None,
         )
         self._substep += 1
 
@@ -184,28 +177,38 @@ class DrumRobotEnv(DirectRLEnv):
     def _get_rewards(self) -> torch.Tensor:
         tip_pos = self.sensing.tip_position()                                # (N, 2, 3)
 
-        # 실제 타격 판정: 물리 스텝별 접촉력·접촉 지점 -> 정상 타격 / 잘못된 접촉 + 악보 매칭
+        # 실제 타격: 물리 스텝별 접촉력 -> 스틱 타격 (정상 / 잘못된 접촉) -> 악보 채점
         rec = self.substep_record
-        rec.finish(self.sensing.contact_from_tip())                                             # 마지막 물리 스텝 접촉 지점
-        hit = self.hit_detector.step(
+        hits = self.stick_hit.step(
             contact_force=self.sensing.drum_contact_force(),
-            contact_from_tip=rec.contact_from_tip,
-            steps=self.steps,
             tip_vz_pre=rec.tip_vz_pre,
             wrist_vel_pre=rec.wrist_vel_pre,
             wrist_pos_pre=rec.wrist_pos_pre,
+            steps=self.steps,
         )
+        score = self.score_matcher.step(hits, self.steps)
         self_contact = self.sensing.self_contact()                                              # (N, 3)
 
         # 손 배정: 가상 타격 (정렬 학습용) -> 플래너 -> 목표별 담당 손, 손별 다음 음표 (self.hands.drum / t / valid)
         hands = self.hands
         next_hits = self.rds.get_next_hits(self.steps)                                          # (N, K, M+2) 다음 음표 (플래너·화면 표시)
-        virtual, arm_matched = hands.step(self.hit_detector, self.steps, next_hits,
+        virtual, arm_matched = hands.step(self.score_matcher, self.steps, next_hits,
                                           tip_pos, self.sensing.tip_velocity(), self.drum_pos)
 
+        # 정렬 목표: 가상 타격으로 직전 드럼, 배정으로 목표 드럼 -> 목표 허리·어깨 yaw 기준 궤적 (보상·관측이 읽음)
         joint_pos = self.robot_interface.joint_pos()
-        reward, reward_log = self.reward_computer.compute(
+        align = self.align_cmd.update(
+            joint_pos=joint_pos,
+            drum_pos=self.drum_pos,
+            arm_drum=hands.drum,
+            arm_t=hands.t,
+            arm_valid=hands.valid,
             hit_per_arm=virtual,
+            waist_q=self.motors.feedback_pos(joint_pos)[:, self.waist_ctrl_id],   # 양자화된 허리 q0 (실기 측정값과 같은 엔코더 칸)
+        )
+
+        reward, reward_log = self.reward_computer.compute(
+            align=align,
             joint_pos=joint_pos,
             joint_vel=self.robot_interface.joint_vel(),
             drum_pos=self.drum_pos,
@@ -213,19 +216,19 @@ class DrumRobotEnv(DirectRLEnv):
             arm_t=hands.t,
             arm_valid=hands.valid,
             actions=self.action.actions,
-            hit=hit,
+            hits=hits,
+            score=score,
             self_contact=self_contact,
             tip_pos=tip_pos,
             arm_matched=arm_matched,
             wrist_pos=self.robot.data.body_pos_w[:, self.wrist_body_ids] - self.scene.env_origins[:, None],   # (N, 2, 3) 손목 링크 원점 (env 좌표, 스틱 선분 시작)
             tip_vel=self.sensing.tip_velocity(),                                                                # (N, 2, 3) 스틱 끝 속도 (밴드 면제 판단)
-            waist_q=self.motors.feedback_pos(joint_pos)[:, self.waist_ctrl_id],   # 양자화된 허리 q0 (실기 측정값과 같은 엔코더 칸)
         )
 
         self.logger.add(reward_log)
         self.logger.maybe_flush()
         self.extras["log"] = {k: v.float().mean() for k, v in reward_log.items()}   # 텐서보드: skrl 이 "Info / 키" 로 기록 (전체 env 평균)
-        self.visualizer.step(next_hits, tip_pos, hit.hit_per_arm)
+        self.visualizer.step(next_hits, tip_pos, hits.hit_per_arm)
 
         if torch.isnan(reward).any():
             raise RuntimeError("NaN reward")
@@ -237,7 +240,7 @@ class DrumRobotEnv(DirectRLEnv):
         super()._reset_idx(env_ids)             # type: ignore[arg-type]
 
         self.drum_rand.reset(env_ids, self.scene.env_origins)                    # 드럼 위치 노이즈 -> self.drum_pos
-        self.rds.reset(env_ids=env_ids, score_ratio=1.0, selection_strength=0.0)  # MIDI 악보만 (음표별 세기 1~7 이 있음)
+        self.rds.reset(env_ids)                                                  # 악보 (cfg.rds.score_ratio: 기본 MIDI 마디만)
 
         # 로봇 자세
         init_robot_pos, init_drum = self.robot_initializer.reset_init_pos(env_ids)
@@ -249,10 +252,12 @@ class DrumRobotEnv(DirectRLEnv):
         self.action.reset(env_ids, init_robot_pos)      # 누적 목표 = 시작 자세, 직전 행동 = 0
         self.disturbance.reset(env_ids)
 
-        # 순서 의존: hit_detector 는 rds.reset 뒤 (새 악보로 매칭 범위), reward 는 드럼 위치 뒤 (드럼 쌍별 목표 허리 표)
-        self.hit_detector.reset(env_ids=env_ids, rds=self.rds.get_rds())
-        self.reward_computer.reset(env_ids=env_ids, drum_pos=self.drum_pos, init_drum=init_drum)
-        self.reward_computer.alignment.ref_yaw[env_ids] = self.action.target_q[env_ids][:, self.yaw_ctrl_ids]   # 시작 θk_d = 시작 어깨 yaw
+        # 순서 의존: score_matcher 는 rds.reset 뒤 (새 악보로 매칭 범위), align_cmd 는 드럼 위치·행동 리셋 뒤 (드럼 쌍별 목표 허리 표, 시작 어깨 yaw)
+        self.score_matcher.reset(env_ids, self.rds.get_rds())
+        self.stick_hit.reset(env_ids)
+        self.align_cmd.reset(env_ids, self.drum_pos, init_drum,
+                             init_yaw=self.action.target_q[env_ids][:, self.yaw_ctrl_ids])   # 시작 θk_d = 시작 어깨 yaw
+        self.reward_computer.reset(env_ids)
 
         # 손 배정
         self.hands.reset(env_ids)
@@ -265,17 +270,17 @@ class DrumRobotEnv(DirectRLEnv):
         joint_pos, joint_vel = self.sensor_noise.apply(self.robot_interface.joint_pos(),
                                                        self.robot_interface.joint_vel())
         joint_pos, joint_vel = self.obs_builder.measured_joint_state(joint_pos, joint_vel)
-        al = self.reward_computer.alignment                                     # 정렬 목표 (지금은 보상 안에서 계산됨)
+        al = self.align_cmd.target()                                            # 정렬 목표 (리셋된 env 는 리셋 값)
         obs = self.obs_builder.pack(
             joint_pos=joint_pos,
             joint_vel=joint_vel,
             target_q=self.action.target_q,
             tip_pos=self.sensing.tip_position(),              # (N, 2, 3)
             drum_pos=self.drum_pos,
-            arm_drum=torch.stack([al.target_l, al.target_r], dim=1),            # 손별 목표 드럼 (다음 음표, 없으면 직전 드럼)
+            arm_drum=al.arm_drum,                                               # 손별 목표 드럼 (다음 음표, 없으면 직전 드럼)
             arm_t=self.hands.t,
-            waist_ref=al.ref_waist, waist_vel_ref=al.ref_vel,
-            yaw_ref=al.ref_yaw, yaw_vel_ref=al.ref_yaw_vel,
+            waist_ref=al.waist_ref, waist_vel_ref=al.waist_vel_ref,
+            yaw_ref=al.yaw_ref, yaw_vel_ref=al.yaw_vel_ref,
             last_action=self.action.actions,
             max_lead=self.action.max_lead,
         )

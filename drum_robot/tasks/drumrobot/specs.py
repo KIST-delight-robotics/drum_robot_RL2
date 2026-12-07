@@ -1,19 +1,11 @@
 """
-이 파일은 컴포넌트 간 공유 dataclass
+하드웨어 제원 (env/, components/ 가 함께 씀): 로봇 길이·관절 제한·방향, 드럼 위치·크기·재질
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 import math # pi
-
-@dataclass
-class EnvRuntimeSpec:
-    num_envs: int
-    episode_length_step: int
-    max_lookahead_step: int
-    hit_window_step: int        # 목표 매칭 범위 최댓값 [스텝] (HitDetectorCfg.max_match_window_s / step_dt)
-    step_dt: float
 
 @dataclass
 class PartLength:
@@ -86,8 +78,6 @@ class Instrument:
     thickness: float = 0.015                                # 헤드 원판 두께 [m]
     restitution_range: tuple[float, float] = (0.5, 0.7)     # 반발계수 랜덤 범위
     friction_range: tuple[float, float] = (0.3, 0.5)        # 마찰계수 랜덤 범위 (정지·운동 마찰 같은 값)
-    zone: str = "center"                                    # 위치 점수 모양: "center" = 중심일수록 좋음 (북), "edge" = 로봇 쪽 가장자리 안쪽 (심벌)
-    edge_margin: float = 0.02                               # zone="edge"일 때 최고점이 가장자리에서 안쪽으로 떨어진 거리 [m]
 
 # 마찰계수 (나무 팁 기준)
 MESH_FRICTION = (0.3, 0.5)      # 나무 <-> 메시 헤드
@@ -101,10 +91,9 @@ class Instruments:
         "floor":   Instrument(2, ( 0.232,  0.359,  -0.485), radius=0.152, restitution_range=(0.50, 0.70), friction_range=MESH_FRICTION),     # 메시 탐 (느슨하면 반발 0.40~0.60), PDA120L 12"
         "mid":     Instrument(3, ( 0.216,  0.597,  -0.378), radius=0.127, restitution_range=(0.50, 0.70), friction_range=MESH_FRICTION),     # 메시 탐, PDA100L 10"
         "high":    Instrument(4, (-0.069,  0.607,  -0.321), radius=0.127, restitution_range=(0.50, 0.70), friction_range=MESH_FRICTION),     # 메시 탐, PDA100L 10"
-        "hihat":   Instrument(5, (-0.292,  0.493,  -0.224), radius=0.152, restitution_range=(0.40, 0.60), friction_range=RUBBER_FRICTION, zone="edge"),   # 하이햇 패드 (고무, 닫힘), VH-10 12"
-        "ride":    Instrument(6, ( 0.326,  0.644,  -0.146), radius=0.178, restitution_range=(0.30, 0.50), friction_range=RUBBER_FRICTION, zone="edge"),   # 고무 심벌 패드 (보우), 14"
-        "crash_r": Instrument(7, ( 0.485,  0.424,  -0.249), radius=0.152, restitution_range=(0.30, 0.50), friction_range=RUBBER_FRICTION, zone="edge"),   # 고무 심벌 패드 (보우), 12"
-        "crash_l": Instrument(8, (-0.184,  0.669,  -0.147), radius=0.152, restitution_range=(0.30, 0.50), friction_range=RUBBER_FRICTION, zone="edge"),   # 고무 심벌 패드 (보우), 12"
+        "hihat":   Instrument(5, (-0.292,  0.493,  -0.224), radius=0.152, restitution_range=(0.40, 0.60), friction_range=RUBBER_FRICTION),   # 하이햇 패드 (고무, 닫힘), VH-10 12"
+        "ride":    Instrument(6, ( 0.326,  0.644,  -0.146), radius=0.178, restitution_range=(0.30, 0.50), friction_range=RUBBER_FRICTION),   # 고무 심벌 패드 (보우), 14"
+        "crash_r": Instrument(7, ( 0.485,  0.424,  -0.249), radius=0.152, restitution_range=(0.30, 0.50), friction_range=RUBBER_FRICTION),   # 고무 심벌 패드 (보우), 12"
+        "crash_l": Instrument(8, (-0.184,  0.669,  -0.147), radius=0.152, restitution_range=(0.30, 0.50), friction_range=RUBBER_FRICTION),   # 고무 심벌 패드 (보우), 12"
     })
 
-    drum_noise_scale: float = 0.02

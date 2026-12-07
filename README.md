@@ -145,14 +145,23 @@ source/extensions/drum_robot/drum_robot/
 │   │   ├── action.py                        # 행동 -> 누적 관절 목표 (실기 호스트와 같은 식)
 │   │   ├── randomization.py                 # 도메인 랜덤화 (명령 지연 값, 외란 토크, 드럼 재질, 드럼 위치 노이즈)
 │   │   ├── sensing.py                       # 스틱 끝 위치·속도, 접촉 지점, 드럼 접촉력, 자기 충돌
-│   │   ├── substep_record.py                # 물리 스텝별 기록 (HitDetector 입력)
+│   │   ├── substep_record.py                # 물리 스텝별 기록 (StickHitDetector 입력)
 │   │   ├── observation.py                   # 관측 (노이즈·양자화, 목표 각도, 정규화·묶기)
 │   │   └── visualizer.py                    # 화면 표시 (다음 음표·타격 마커)
 │   ├── agents/
 │   │   └── skrl_ppo_cfg.yaml                # PPO 하이퍼파라미터
 │   └── components/                          # 드럼 연주 규칙 (시뮬레이터를 모름: 악보, 판정, 손 배정, 보상)
+│       ├── robotic_drum_score.py            # 악보 (RDS): 리셋마다 MIDI 마디 / 무작위 악보를 섞어 env 별 (T, M) 악보, 다음 K 개 음표
+│       ├── midi_score_bank.py               # MIDI 파일 -> 마디 악보 모음, 가중치 뽑기
+│       ├── random_score.py                  # 무작위 악보 (BPM·간격·드럼 반복 확률)
+│       ├── stick_hit_detector.py            # 스틱 타격 판정 (물리 스텝별 접촉력 -> 정상 타격 / 잘못된 접촉 / 얹어 두기) -> StickHits
+│       ├── score_matcher.py                 # 악보 채점 (타격 <-> 음표: 맞힘 / 시간 오차 / 잘못 침 / 놓침) -> ScoreResult
 │       ├── note_assigner.py                 # 음표 <-> 손 배정 (스티킹 플래너), 손별 다음 음표, 가상 타격
-│       └── ...
+│       ├── alignment_command.py             # 정렬 목표: 손별 목표 드럼 -> 목표 허리·어깨 yaw 기준 궤적 (보상·관측이 읽음) -> AlignmentTarget
+│       ├── sticking_planner.py              # 손 배정 최적화 (2^K 조합 탐색, 확정 표) -> StickingPlan
+│       ├── reward.py                        # 보상 (정렬, 타격·놓침·잘못 침, 손목 내려치기, 자기 충돌, 스틱 거리)
+│       ├── robot_initializer.py             # 리셋 시작 자세 (드럼 쌍 타격점 IK + 손목 대기 각도 + 허리·yaw 노이즈)
+│       └── ik_solver.py                     # 기하 역기구학 (스틱 끝 -> 관절각, 관절 제한 = specs)
 │
 └── utils/
     └── logger.py                            # 학습 로그 누적·출력

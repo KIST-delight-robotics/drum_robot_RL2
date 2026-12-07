@@ -1,5 +1,6 @@
 """
-최적화 기반 스티킹 스케줄러 (기존 env._compute_arm_schedule 대체 후보, 아직 env 에 연결하지 않음)
+최적화 기반 스티킹 스케줄러 (손 배정): NoteAssigner 가 정책 스텝마다 schedule() 호출
+설정은 루트 cfg 의 planner (런 env.yaml 에 기록, export_policy 가 그 값을 배포 상수로 씀)
 
 문제
   결정 변수: 앞으로 K 개 이벤트(타격이 있는 스텝)마다 비트 b_k 하나
@@ -16,7 +17,7 @@ C_mech = w_d * C_d + w_v * C_v + w_rearm * C_rearm   (치는 팔마다, 동시 2
 C_role  = H[팔, 드럼]   오른손잡이 크로스핸드 기본 손 선호 (실험용 휴리스틱, 통계값 아님)
 
 미래 상태 가정
-  첫 이동: 실제 현재 스틱 끝 위치와 속도 (tip_vel, hit_detector 의 필터된 유한차분. 저장소에 FK/Jacobian 이 없어 이걸 쓴다)
+  첫 이동: 실제 현재 스틱 끝 위치와 속도 (tip_vel = StickSensing.tip_velocity, 손목 링크 속도 + 각속도 x 팁 오프셋)
   후보가 어떤 팔에 타격을 배정하면, 그 팔은 타격 시각에 드럼 중심에 있고 속도 0 이라고 가정한다
   치지 않는 팔은 마지막 예측 상태를 유지한다 (이동 시작 시각도 그대로)
 
@@ -34,8 +35,14 @@ from dataclasses import dataclass, field
 
 
 @dataclass
+class StickingPlan:
+    ev_arm: torch.Tensor    # (N, K, M) int8 이벤트별 드럼 담당 팔 (0 왼, 1 오, -1 없음)
+    ev_off: torch.Tensor    # (N, K) long 이벤트까지 남은 스텝 (반올림)
+    cost: dict              # 최적 조합의 항목별 비용 {d, v, rearm, role, total: (N,)} (로그용)
+
+
+@dataclass
 class StickingPlannerCfg:
-    step_dt: float = 0.015          # 정책 주기 [s]
     gamma: float = 1.0              # 미래 이벤트 할인율
     lambda_m: float = 1.0           # C_mech 배율
     lambda_r: float = 1.0           # C_role 배율
@@ -63,7 +70,6 @@ class StickingPlannerCfg:
     },)
 
     commit_lead_s: float = 0.26061     # 타격까지 이 시간 이하면 배정 확정 [s]
-    num_notes: int = 2              # per_arm_* 의 팔별 노트 칸 수 (env 의 sched_notes)
 
 
 class StickingPlanner:
@@ -72,6 +78,7 @@ class StickingPlanner:
     def __init__(
             self,
             cfg: StickingPlannerCfg,
+            step_dt: float,             # 정책 주기 [s] (env 에서 받음, 설정값 아님)
             drum_names: list,           # drum_pos 의 드럼 순서 (Instruments().all 의 키 순서)
             num_events: int,            # K
             max_lookahead_step: int,    # 정규화 시간 1.0 = max_lookahead_step - 1 스텝 (기존과 같은 환산)
@@ -80,6 +87,7 @@ class StickingPlanner:
             device: torch.device | str,
     ):
         self.cfg = cfg
+        self.step_dt = step_dt
         self.K = num_events
         self.M = len(drum_names)
         self.L1 = float(max(max_lookahead_step - 1, 1))
@@ -105,7 +113,8 @@ class StickingPlanner:
             env_ids = slice(None)
         self.commit[env_ids] = -1
 
-    def _events(self, next_hits: torch.Tensor, drum_pos: torch.Tensor):
+    def _events(self, next_hits: torch.Tensor):
+        # 이벤트별 유효, 동시 2타, 남은 스텝, 드럼 (i0 = 인덱스 큰 쪽, i1 = 작은 쪽)
         N, K, M = next_hits.shape[0], self.K, self.M
         multihot = next_hits[:, :, :M] > 0.5
         valid = next_hits[:, :, M + 1] > 0.5                                      # (N,K)
@@ -115,9 +124,7 @@ class StickingPlanner:
         i0 = top2[..., 0].clamp(min=0)
         i1 = top2[..., 1].clamp(min=0)
         two = (top2[..., 1] >= 0) & valid
-        p0 = torch.gather(drum_pos, 1, i0.unsqueeze(-1).expand(N, K, 3))
-        p1 = torch.gather(drum_pos, 1, i1.unsqueeze(-1).expand(N, K, 3))
-        return valid, two, t_step, i0, i1, p0, p1
+        return valid, two, t_step, i0, i1
 
     def solve(
             self,
@@ -133,7 +140,7 @@ class StickingPlanner:
         N, K = next_hits.shape[0], self.K
         C = self.bits.shape[0]
         dev = self.device
-        valid, two, t_step, i0, i1, _, _ = self._events(next_hits, drum_pos)
+        valid, two, t_step, i0, i1 = self._events(next_hits)
 
         # 조합별 예측 상태 (N, C, 2, ...)
         pos = tip_pos.unsqueeze(1).expand(N, C, 2, 3).clone()
@@ -163,11 +170,11 @@ class StickingPlanner:
                 d_idx = drum_a.clamp(min=0)
                 tgt = drum_pos[n_ar, d_idx]                                       # (N,C,3) 드럼 중심
                 delta = tgt - pos[:, :, a]
-                dt_s = ((t_k - t_move[:, :, a]) * cfg.step_dt).clamp(min=cfg.dt_eps_s)
+                dt_s = ((t_k - t_move[:, :, a]) * self.step_dt).clamp(min=cfg.dt_eps_s)
                 v_req = delta / dt_s.unsqueeze(-1)
                 c_d = torch.linalg.norm(delta, dim=-1) / cfg.d_ref
                 c_v = ((vel[:, :, a] - v_req) ** 2).sum(dim=-1) / (cfg.v_ref ** 2)
-                gap_s = (t_k - t_last[:, :, a]) * cfg.step_dt
+                gap_s = (t_k - t_last[:, :, a]) * self.step_dt
                 c_r = (1.0 - gap_s / cfg.t_rearm_s).clamp(min=0.0) ** 2
                 hf = hit.float() * g
                 cost["d"] += hf * cfg.lambda_m * cfg.w_d * c_d
@@ -207,14 +214,11 @@ class StickingPlanner:
             tip_vel: torch.Tensor,          # (N, 2, 3)
             drum_pos: torch.Tensor,         # (N, M, 3)
             last_hit_step: torch.Tensor,    # (N, 2) 팔별 마지막 타격 스텝 (env.last_hit_step, 안 쳤으면 -10000)
-    ):
-        """기존 _compute_arm_schedule 과 같은 출력:
-        use_left_h0 (N,), use_case1_h0 (N,), per_arm_pos (N,2,NOTES,3), per_arm_time (N,2,NOTES),
-        per_arm_valid (N,2,NOTES), ev_arm (N,K,M) int8, ev_off (N,K) long  (+ 로그용 breakdown)"""
+    ) -> StickingPlan:
         cfg = self.cfg
-        N, K, M, NOTES = next_hits.shape[0], self.K, self.M, cfg.num_notes
+        N, K, M = next_hits.shape[0], self.K, self.M
         dev = self.device
-        valid, two, t_step, i0, i1, p0, p1 = self._events(next_hits, drum_pos)
+        valid, two, t_step, i0, i1 = self._events(next_hits)
         ev_off = t_step.round().long()                                            # (N,K)
 
         # 이벤트 식별 = 절대 스텝. 범위 밖이나 무효 이벤트는 쓰레기 칸(T)
@@ -229,38 +233,17 @@ class StickingPlanner:
         # 확정: 다가오는 첫 번째 이벤트, 또는 타격까지 commit_lead_s 이하인 이벤트 (아직 미확정이면)
         first = torch.zeros_like(valid)
         first[:, 0] = True                                                        # next_hits는 가까운 순서라 0번이 첫 음표
-        near = ev_off.float() * cfg.step_dt <= cfg.commit_lead_s
+        near = ev_off.float() * self.step_dt <= cfg.commit_lead_s
         to_commit = (slot < self.T) & (fixed < 0) & (first | near)
         cur = self.commit.gather(1, slot)
         self.commit.scatter_(1, slot, torch.where(to_commit, bits.to(torch.int8), cur))
         self.commit[:, self.T] = -1
-
-        # h0 배정 (기존 의미: 단일이면 왼팔 담당인가, 2타면 왼팔이 drum0 인가. 해당 없으면 True)
-        b0 = bits[:, 0]
-        one0 = valid[:, 0] & ~two[:, 0]
-        use_left_h0 = torch.where(one0, ~b0, torch.ones_like(b0))
-        use_case1_h0 = torch.where(two[:, 0], ~b0, torch.ones_like(b0))
 
         # 팔별 타격 여부와 드럼
         l_hit = valid & (two | ~bits)
         r_hit = valid & (two | bits)
         l_drum = torch.where(two & bits, i1, i0)
         r_drum = torch.where(two & ~bits, i1, i0)
-        l_pos = torch.where((two & bits).unsqueeze(-1), p1, p0)
-        r_pos = torch.where((two & ~bits).unsqueeze(-1), p1, p0)
-        tn = next_hits[:, :, M]
-
-        per_arm_pos = drum_pos.new_zeros((N, 2, NOTES, 3))
-        per_arm_time = tn.new_ones((N, 2, NOTES))
-        per_arm_valid = torch.zeros((N, 2, NOTES), dtype=torch.bool, device=dev)
-        for a, hit_a, pos_a in ((0, l_hit, l_pos), (1, r_hit, r_pos)):
-            rank = torch.cumsum(hit_a.long(), dim=1) - 1                          # (N,K) 그 팔의 몇 번째 노트
-            for s in range(NOTES):
-                sel = hit_a & (rank == s)                                         # (N,K) 많아야 하나
-                any_s = sel.any(dim=1)
-                per_arm_pos[:, a, s] = (sel.unsqueeze(-1).float() * pos_a).sum(dim=1)
-                per_arm_time[:, a, s] = torch.where(any_s, (sel.float() * tn).sum(dim=1), per_arm_time[:, a, s])
-                per_arm_valid[:, a, s] = any_s
 
         # 이벤트별 드럼 담당 팔 (0 왼, 1 오, -1 없음)
         ev_arm = torch.full((N, K, M), -1, dtype=torch.int8, device=dev)
@@ -268,4 +251,4 @@ class StickingPlanner:
         ev_arm = torch.where(r_hit.unsqueeze(-1) & (ar == r_drum.unsqueeze(-1)), torch.ones_like(ev_arm), ev_arm)
         ev_arm = torch.where(l_hit.unsqueeze(-1) & (ar == l_drum.unsqueeze(-1)), torch.zeros_like(ev_arm), ev_arm)
 
-        return use_left_h0, use_case1_h0, per_arm_pos, per_arm_time, per_arm_valid, ev_arm, ev_off, breakdown
+        return StickingPlan(ev_arm=ev_arm, ev_off=ev_off, cost=breakdown)

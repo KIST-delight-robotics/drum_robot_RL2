@@ -2,25 +2,26 @@
 음표 <-> 손 배정: 악보 음표마다 담당 손 (스티킹 플래너), 손별 다음 음표, 가상 타격
 
 NoteAssigner 가 플래너와 손별 상태를 들고, 정책 스텝마다 step() 한 번 (타격 판정 뒤, 보상 전)
-HitDetector 와는 메서드로만 주고받음: 새 배정 쓰기 (set_target_arm), 음표·담당 손 읽기 (notes_at), 맞혔는지 묻기 (is_matched)
+ScoreMatcher 와는 메서드로만 주고받음: 새 배정 쓰기 (set_target_arm), 음표·담당 손 읽기 (notes_at), 맞혔는지 묻기 (is_matched)
 """
 
 from __future__ import annotations
 
 import torch                                                    # pyright: ignore[reportMissingImports]
 
-from .hit_detector import HitDetector
+from .score_matcher import ScoreMatcher
 from .sticking_planner import StickingPlanner, StickingPlannerCfg
 
 
 class NoteAssigner:
-    def __init__(self, planner_cfg: StickingPlannerCfg, drum_names: list[str], num_events: int, max_lookahead_step: int,
+    def __init__(self, planner_cfg: StickingPlannerCfg, step_dt: float, drum_names: list[str], num_events: int, max_lookahead_step: int,
                  episode_length_step: int, num_envs: int, device):
         N = num_envs
         self.max_lookahead_step = max_lookahead_step
         self.episode_length_step = episode_length_step
         self.planner = StickingPlanner(
             cfg=planner_cfg,
+            step_dt=step_dt,
             drum_names=drum_names,
             num_events=num_events,
             max_lookahead_step=max_lookahead_step,
@@ -35,16 +36,16 @@ class NoteAssigner:
         self.grade = torch.zeros((N, 2), device=device)                     # 손별 다음 음표 악보 세기 1~7 (없으면 0)
         self.valid = torch.zeros((N, 2), dtype=torch.bool, device=device)   # 손별 다음 음표 있음
 
-    def step(self, det: HitDetector, steps: torch.Tensor, next_hits: torch.Tensor, tip_pos: torch.Tensor, tip_vel: torch.Tensor,
+    def step(self, score: ScoreMatcher, steps: torch.Tensor, next_hits: torch.Tensor, tip_pos: torch.Tensor, tip_vel: torch.Tensor,
              drum_pos: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         # 반환: 가상 타격 (N, 2, M), 손별 다음 음표를 이미 맞혔는지 (N, 2). 손별 다음 음표는 self.drum / t / valid / grade
-        virtual = self.virtual_hits(det, steps)                        # 지난 스텝에 확정된 배정 기준
+        virtual = self.virtual_hits(score, steps)                        # 지난 스텝에 확정된 배정 기준
         self.last_hit_step = torch.where(virtual.any(dim=-1), steps[:, None].expand(-1, 2), self.last_hit_step)
         plan = self.planner.schedule(steps, next_hits, tip_pos, tip_vel, drum_pos, self.last_hit_step)
-        ev_arm, ev_off = plan[5], plan[6]
-        det.set_target_arm(steps, ev_arm, ev_off)                       # 새 배정을 판정 표에 (다음 매칭·가상 타격이 씀)
+        ev_arm, ev_off = plan.ev_arm, plan.ev_off
+        score.set_target_arm(steps, ev_arm, ev_off)                       # 새 배정을 판정 표에 (다음 매칭·가상 타격이 씀)
         self.drum, self.t, self.valid, self.grade = self._next_notes(ev_arm, next_hits)
-        return virtual, self._already_matched(det, steps)
+        return virtual, self._already_matched(score, steps)
 
     def reset(self, env_ids: torch.Tensor):
         self.planner.reset(env_ids)
@@ -53,10 +54,10 @@ class NoteAssigner:
         self.t[env_ids] = 1.0
         self.grade[env_ids] = 0.0
 
-    def virtual_hits(self, det: HitDetector, steps: torch.Tensor) -> torch.Tensor:
+    def virtual_hits(self, score: ScoreMatcher, steps: torch.Tensor) -> torch.Tensor:
         # 가상 타격 (N, 2, M) [왼손, 오른손]: 이번 스텝 음표를 플래너가 확정한 담당 손이 쳤다고 간주
         # (정렬 학습용: 실제로 치지 않아도 손별 직전 드럼, 마지막 타격 시각이 실제 연주 순서대로 바뀌게)
-        note, owner = det.notes_at(steps)                                      # (N, M), 담당 손은 플래너가 0.2초 전에 확정
+        note, owner = score.notes_at(steps)                                      # (N, M), 담당 손은 플래너가 0.2초 전에 확정
         owner = torch.where(owner < 0, torch.ones_like(owner), owner)         # 미배정이면 오른손 (실제로는 안 생김)
         return note[:, None] & (owner[:, None] == self.arm_idx)
 
@@ -80,8 +81,8 @@ class NoteAssigner:
                 valid[:, a] |= has
         return drum, t, valid, grade
 
-    def _already_matched(self, det: HitDetector, steps: torch.Tensor) -> torch.Tensor:
+    def _already_matched(self, score: ScoreMatcher, steps: torch.Tensor) -> torch.Tensor:
         # 손별 다음 음표를 이미 (일찍) 맞혔는지 (N, 2): 음표 스텝 = 현재 + 남은 시간 × (미리보기 - 1)
         # (일찍 맞힌 뒤 음표 시각까지 근접·진척 보상 끄기용)
         note_step = (steps.long()[:, None] + torch.round(self.t * (self.max_lookahead_step - 1)).long()).clamp(0, self.episode_length_step - 1)
-        return det.is_matched(note_step, self.drum) & self.valid
+        return score.is_matched(note_step, self.drum) & self.valid

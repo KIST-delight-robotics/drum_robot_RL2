@@ -43,13 +43,13 @@ class HitAlignRecorder(align_record.AlignRecorder):
         inner = env.reward_computer.compute                     # AlignRecorder 가 이미 감싼 compute
         def compute(*a, **kw):
             out = inner(*a, **kw)
-            self._hit_step(kw.get("hit"))
+            self._hit_step(kw.get("hits"), kw.get("score"))
             return out
         env.reward_computer.compute = compute
 
     def _hit_reset(self):
         import torch
-        det = self.env.hit_detector
+        det = self.env.score_matcher
         T, M = det.target.shape[1], det.target.shape[2]
         dev = det.target.device
         self.h_step = -1
@@ -76,9 +76,9 @@ class HitAlignRecorder(align_record.AlignRecorder):
                 seen.add(key)
                 self.self_rows.append((t, key[0], key[1], kinds[int(env.self_kind[i, j].item())], f[j].item()))
 
-    def _hit_step(self, h):
+    def _hit_step(self, hits, score):
         import torch
-        env, det = self.env, self.env.hit_detector
+        env, det = self.env, self.env.score_matcher
         step = int(env.steps[0].item())
         if step <= self.h_step:                                 # 리셋됨 -> 새 에피소드
             self._hit_reset()
@@ -94,7 +94,7 @@ class HitAlignRecorder(align_record.AlignRecorder):
         self.last_change = torch.where(new | flip, torch.full_like(self.last_change, step), self.last_change)
         self.n_change += flip.long()
         self.prev_arm = arm_now.clone()
-        if h is None:
+        if hits is None:
             return
 
         # 이번 스텝 새로 맞힌 음표 (판정 표에서 바로)
@@ -103,25 +103,25 @@ class HitAlignRecorder(align_record.AlignRecorder):
         self.prev_matched = mt.clone()
         note_t = {}
         for k, m in newm.nonzero().tolist():
-            arms = "".join(a for a, f in zip("LR", h.hit_per_arm[0, :, m].tolist()) if f)
-            self.note_hit[(k, m)] = (t, h.time_error[0, m].item(), arms)
+            arms = "".join(a for a, f in zip("LR", hits.hit_per_arm[0, :, m].tolist()) if f)
+            self.note_hit[(k, m)] = (t, score.time_error[0, m].item(), arms)
             note_t[m] = k * self.dt
 
         # 이번 스텝 친 순간 (손·드럼별)
-        hp, bp = h.hit_per_arm[0], h.bad_per_arm[0]
+        hp, bp = hits.hit_per_arm[0], hits.bad_per_arm[0]
         for a, m in (hp | bp).nonzero().tolist():
             if hp[a, m]:
-                kind = "matched" if h.matched[0, m] else ("wrong" if h.wrong_hit[0, m] else "hit")
+                kind = "matched" if score.matched[0, m] else ("wrong" if score.wrong_hit[0, m] else "hit")
             else:
                 kind = "bad"
-            te = h.time_error[0, m].item() if kind == "matched" else NAN
-            self.strikes.append((t, "LR"[a], self.names[m], kind, int(h.wrong_arm[0, m].item()), te, note_t.get(m, NAN)))
+            te = score.time_error[0, m].item() if kind == "matched" else NAN
+            self.strikes.append((t, "LR"[a], self.names[m], kind, int(score.wrong_arm[0, m].item()), te, note_t.get(m, NAN)))
 
     def save_csv(self, path, rows):
         super().save_csv(path, rows)
         path = Path(path)
-        det, dt, step = self.env.hit_detector, self.dt, self.h_step
-        tgt, late, grade = det.target[0], det.win_late[0], det.target_grade[0]
+        det, dt, step = self.env.score_matcher, self.dt, self.h_step
+        tgt, late, grade = det.target[0], det.win_late[0], self.env.rds.get_rds()[0]   # 악보 값 = 세기 1~7
 
         def f4(x):
             return f"{x:.4f}"

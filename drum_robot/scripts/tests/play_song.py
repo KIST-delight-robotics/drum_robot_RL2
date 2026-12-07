@@ -186,10 +186,10 @@ def _apply_compat(cfg):
 def _apply_jerk_ref(u):
     # 재생할 때만: 관측 θ0* 칸에 최소 저크 θ0_d. τ = clip(s / D, 0, 1), θ0_d = θ_from + (θ0* - θ_from)·(10τ³ - 15τ⁴ + 6τ⁵)
     import torch
-    al = u.reward_computer.alignment
+    al = u.align_cmd
     al.ref_waist = al.target_waist.clone()                          # θ0_d
     al.ref_from = al.target_waist.clone()                           # θ_from: θ0*가 바뀐 순간의 θ0_d
-    orig_compute, orig_reset, orig_pack = al.compute, al.reset, u.obs_builder.pack
+    orig_compute, orig_reset, orig_pack = al.update, al.reset, u.obs_builder.pack
 
     def compute(*args, **kwargs):
         out = orig_compute(*args, **kwargs)
@@ -207,7 +207,7 @@ def _apply_jerk_ref(u):
         kw["waist_ref"] = al.ref_waist                                 # θ0* 대신 θ0_d (정규화는 pack 에서)
         return orig_pack(**kw)
 
-    al.compute, al.reset, u.obs_builder.pack = compute, reset, pack
+    al.update, al.reset, u.obs_builder.pack = compute, reset, pack
 
 
 def _shrink_midi_dataset():
@@ -243,6 +243,7 @@ def _patched_make(*args, **kwargs):
         kp, kd, arm = (float(x) for x in _args.waist_gain.split(","))
         acts = kwargs["cfg"].drum_scene.robot.actuators
         acts["waist"] = acts["waist"].replace(stiffness=kp, damping=kd, armature=arm)
+    kwargs["cfg"].randomization.drum_noise_scale = 0.0               # 조건 고정: 드럼 위치 노이즈 0
     env = _make(*args, **kwargs)
     u = env.unwrapped
     jw = u.robot.find_joints("waist_joint")[0][0]
@@ -256,19 +257,15 @@ def _patched_make(*args, **kwargs):
 
     # 곡 -> 시뮬 악보 (T, M): 리셋 때 무작위 악보 대신 이 곡
     song = torch.zeros((T, M), dtype=torch.int64, device=u.device)
-    # for t, drums in EVENTS:
     for i, (t, drums) in enumerate(EVENTS):
         s = round(t / dt)
-        if s >= T - u.hit_detector.max_window:
+        if s >= T - u.score_matcher.max_window:
             raise SystemExit(f"곡 시각이 에피소드 끝을 넘음: {t:.3f}s")
-        # song[s, drums] = 1
         for d in drums:
             song[s, d] = max(int(song[s, d]), GRADES[i][d])         # 악보 값 = 세기 1~7 (54: 관측·판정이 이 값을 세기로 씀)
-    u.rds._reset_random = lambda env_ids: song[None].expand(len(env_ids), -1, -1).clone()
-    u.rds._reset_midi = lambda env_ids, selection_strength=0.0: song[None].expand(len(env_ids), -1, -1).clone()   # 54: score_ratio 1.0 이라 env 1개도 MIDI 경로로 리셋됨
+    u.rds.set_fixed_score(song)
 
-    # 조건 고정: 드럼 위치 노이즈 0, 시작 자세 = 스네어·스네어 쌍 (관절 노이즈 0)
-    u.instruments.drum_noise_scale = 0.0
+    # 조건 고정: 시작 자세 = 스네어·스네어 쌍 (관절 노이즈 0)
     ri = u.robot_initializer
     k = ri.cfg.drum_pairs.index(START_PAIR)
     ri.reset_init_pos = lambda env_ids: (ri.pos_angle[k].expand(len(env_ids), -1).clone(),

@@ -25,10 +25,10 @@ class AlignRecorder:
         from drum_robot.tasks.drumrobot.specs import Instruments
 
         self.env = env
-        self.al = env.reward_computer.alignment
+        self.al = env.align_cmd
         self.names = list(Instruments().all.keys())
         self.dt = env.step_dt
-        self.horizon_s = (env.rds.env.max_lookahead_step - 1) * self.dt    # 남은 시간 1.0 = 이 초
+        self.horizon_s = (env.rds.max_lookahead_step - 1) * self.dt    # 남은 시간 1.0 = 이 초
         # self.print_every = max(1, round(print_s / self.dt))
         self.print_every = max(1, round(print_s / self.dt)) if print_s else 0   # print_s None -> 중간 출력 없음
         self.on_episode_end = on_episode_end
@@ -88,7 +88,7 @@ class AlignRecorder:
         valid = env.hands.valid[0].tolist()
         drum = env.hands.drum[0].tolist()
         t_s = (env.hands.t[0] * self.horizon_s).tolist()
-        hit = env.hands.virtual_hits(env.hit_detector, env.steps)[0].any(dim=-1).tolist()                 # [왼손, 오른손] 이번 스텝 가상 타격
+        hit = env.hands.virtual_hits(env.score_matcher, env.steps)[0].any(dim=-1).tolist()                 # [왼손, 오른손] 이번 스텝 가상 타격
         rew = [self.rew_log[k][0].item() if k in self.rew_log else float("nan") for k in REW_KEYS]   # env 0번 보상 항 (없는 키는 nan)
         for k, v in self.rew_log.items():                                    # env 0번 에피소드 합
             if k.startswith(("rew_", "n_")) or k.endswith("_matched_sum"):

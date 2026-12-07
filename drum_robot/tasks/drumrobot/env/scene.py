@@ -13,11 +13,12 @@ import isaaclab.sim as sim_utils                                # pyright: ignor
 from isaaclab.actuators import ImplicitActuatorCfg              # pyright: ignore[reportMissingImports]
 from isaaclab.assets import Articulation, ArticulationCfg, RigidObjectCfg, RigidObjectCollection, RigidObjectCollectionCfg   # pyright: ignore[reportMissingImports]
 from isaaclab.scene import InteractiveScene                     # pyright: ignore[reportMissingImports]
-from isaaclab.sensors import ContactSensor, ContactSensorCfg    # pyright: ignore[reportMissingImports]
+from isaaclab.sensors import ContactSensorCfg                   # pyright: ignore[reportMissingImports]
 from isaaclab.sim import GroundPlaneCfg, spawn_ground_plane     # pyright: ignore[reportMissingImports]
 from isaaclab.utils import configclass                          # pyright: ignore[reportMissingImports]
 
 from ..specs import Instruments
+from .contact import DrumContactSensor
 
 USD_PATH = os.path.join(os.path.dirname(__file__), "..", "..", "..", "assets", "drum_robot", "usd", "drum_robot.usd")
 ROBOT_PRIM = "/World/envs/env_.*/Robot"                         # env_.*를 써야 수백 개의 환경에 복제됩니다
@@ -119,8 +120,8 @@ class DrumSceneCfg:
         prim_path=LINK_PRIM + "/left_wrist",
         filter_prim_paths_expr=DRUM_PATHS,  # 드럼별 접촉력을 따로 받음
         history_length=3,
-        track_contact_points=True,          # 실제 접촉 지점 (팁/몸통 구분용, 마지막 물리 스텝 것만 제공)
-        max_contact_data_count_per_prim=16, # 접촉 지점 버퍼 크기
+        track_contact_points=False,         # 실제 접촉 지점 (마지막 물리 스텝 것만). 학습은 안 씀, start_pose_view 가 켬 (켜면 Isaac Lab 갱신 경로라 느림)
+        max_contact_data_count_per_prim=16, # 접촉 지점 버퍼 크기 (track_contact_points 일 때)
     )
     contact_R: ContactSensorCfg = contact_L.replace(prim_path=LINK_PRIM + "/right_wrist")
 
@@ -142,14 +143,14 @@ class DrumScene:
     def __init__(self, cfg: DrumSceneCfg, scene: InteractiveScene, device):
         self.robot = Articulation(cfg.robot)
         self.drums = RigidObjectCollection(cfg.drums)                       # 드럼 헤드 강체 (고정)
-        self.contact_L = ContactSensor(cfg.contact_L)                       # 왼쪽 스틱 - 드럼 접촉
-        self.contact_R = ContactSensor(cfg.contact_R)                       # 오른쪽 스틱 - 드럼 접촉
+        self.contact_L = DrumContactSensor(cfg.contact_L)                       # 왼쪽 스틱 - 드럼 접촉
+        self.contact_R = DrumContactSensor(cfg.contact_R)                       # 오른쪽 스틱 - 드럼 접촉
 
         # 자기 충돌 센서: 팔 부위 8개, 센서마다 상대 부위 11개
         root = LINK_PRIM
         arm, body = cfg.self_contact_arm, cfg.self_contact_body
         filt = [[b for b in body + arm if b != a] for a in arm]                 # 센서마다 받는 상대 부위 11개 (force_matrix 열 순서)
-        self.self_contacts = [ContactSensor(cfg.self_contact.replace(prim_path=f"{root}/{a}", filter_prim_paths_expr=[f"{root}/{b}" for b in f]))
+        self.self_contacts = [DrumContactSensor(cfg.self_contact.replace(prim_path=f"{root}/{a}", filter_prim_paths_expr=[f"{root}/{b}" for b in f]))
                               for a, f in zip(arm, filt)]
         self.self_kind = torch.tensor([[1 if b in body else (2 if b.split("_")[0] == a.split("_")[0] else 0) for b in f] for a, f in zip(arm, filt)],
                                       device=device)                            # (8, 11) 충돌 종류 0 왼팔–오른팔, 1 팔–몸통, 2 같은 팔

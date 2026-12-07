@@ -135,6 +135,7 @@ def use_absolute_joint_targets(env: DrumRobotEnv):
     def _pre_physics_step(actions):
         env.action.actions = actions.clone()
         env.target_joint_pos = env.robot_interface.to_usd_target(actions)
+        env._substep = 0                    # 물리 스텝 기록 칸 (원래 _pre_physics_step 과 같이)
     env._pre_physics_step = _pre_physics_step
 
 
@@ -148,7 +149,8 @@ def measure(env: DrumRobotEnv):
     tip = env.sensing.tip_position()[:, RIGHT]            # (N, 3) env 좌표
     h = tip[:, 2] - env.drum_pos[:, SNARE, 2]                               # 스네어 윗면 기준 팁 높이
     force = env.contact_R.data.force_matrix_w[:, 0, SNARE].norm(dim=-1)    # 오른손-스네어 접촉력
-    contact = env._get_drum_contact()[:, RIGHT, SNARE]                     # 환경 함수 그대로 사용
+    f_sub = env.sensing.drum_contact_force()[:, :, RIGHT, SNARE].norm(dim=-1)   # (N, D) 물리 스텝별 오른손-스네어 접촉력
+    contact = (f_sub > env.cfg.stick_hit.contact_force_eps).any(dim=1)      # 정책 스텝 안에 닿음 (StickHitDetector 와 같은 기준)
     return h, force, contact
 
 

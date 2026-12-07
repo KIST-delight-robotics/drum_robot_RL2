@@ -140,6 +140,7 @@ source/extensions/drum_robot/drum_robot/
 │   ├── specs.py                             # 드럼·로봇 제원 (env/, components/ 가 함께 씀)
 │   ├── env/                                 # 시뮬레이터(Isaac Lab)에 붙는 부분
 │   │   ├── scene.py                         # 장면 설정·구성 (로봇 USD·액추에이터, 드럼, 접촉 센서)
+│   │   ├── contact.py                       # 접촉 센서 (상대 부위별 접촉력만 물리 스텝마다 갱신)
 │   │   ├── robot_interface.py               # 로봇 관절 읽고 쓰기 (USD 관절각 <-> 로봇 관절각, 관절 제한)
 │   │   ├── motor.py                         # 실기 모터 경로 (관절각 <-> 모터각, 엔코더·명령 해상도, 명령 지연)
 │   │   ├── action.py                        # 행동 -> 누적 관절 목표 (실기 호스트와 같은 식)

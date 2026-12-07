@@ -50,6 +50,8 @@ cfg.viewer.origin_type = "env"          # 카메라를 env 원점 기준으로
 cfg.viewer.env_index = args_cli.env
 cfg.viewer.eye = (0.0, -1.3, 2.0)       # 로봇 뒤 위 (드럼은 +y 쪽)
 cfg.viewer.lookat = (0.1, 0.5, 0.8)
+for c in (cfg.drum_scene.contact_L, cfg.drum_scene.contact_R):
+    c.track_contact_points = True               # contact_from_tip (접촉 지점) 용
 if args_cli.clean:
     cfg.randomization.drum_noise_scale = 0.0    # 드럼 위치 노이즈 끔
 env = DrumRobotEnv(cfg=cfg)

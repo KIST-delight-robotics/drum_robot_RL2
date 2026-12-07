@@ -3,6 +3,7 @@ DrumRobotEnv 의 시뮬레이터 쪽 처리: Isaac Lab 에 붙는 부분 (장면
 드럼 연주 규칙 (악보, 판정, 손 배정, 보상) 은 components/ — 시뮬레이터를 모름. 둘을 잇는 건 drumrobot_env.py 뿐
 
 scene.py           장면 설정·구성 (로봇 USD·액추에이터, 드럼, 접촉 센서)
+contact.py         접촉 센서: 상대 부위별 접촉력만 물리 스텝마다 갱신 (Isaac Lab 기본 갱신의 동기화·불필요한 읽기 제거)
 robot_interface.py 로봇 관절 읽고 쓰기: USD 관절각 <-> 로봇 관절각 (방향 부호), 관절 제한, 리셋 자세
 action.py          행동 -> 누적 관절 목표 (정책 인터페이스: 실기 호스트도 같은 식)
 motor.py           실기 모터 경로: 관절각 <-> 모터각, 엔코더·명령 해상도, 명령 지연

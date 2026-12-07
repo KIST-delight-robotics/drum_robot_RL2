@@ -142,53 +142,54 @@ class StickingPlanner:
         dev = self.device
         valid, two, t_step, i0, i1 = self._events(next_hits)
 
-        # 조합별 예측 상태 (N, C, 2, ...)
-        pos = tip_pos.unsqueeze(1).expand(N, C, 2, 3).clone()
-        vel = tip_vel.unsqueeze(1).expand(N, C, 2, 3).clone()
-        t_move = torch.zeros((N, C, 2), device=dev)                               # 그 상태가 성립한 시각 [step, now=0]
-        t_last = (-since_hit_step.float()).unsqueeze(1).expand(N, C, 2).clone()   # 마지막 타격 시각 [step]
-        last_drum = torch.full((N, C, 2), -1, dtype=torch.long, device=dev)       # 마지막 타격 드럼 (예측)
-        cost = {name: torch.zeros((N, C), device=dev) for name in self.TERMS}
-        n_ar = torch.arange(N, device=dev).view(N, 1).expand(N, C)
+        # 조합 c 마다 이벤트 k 에서 팔별 타격 드럼 (N, C, K, 2) [왼, 오], 안 치면 -1
+        b = self.bits.unsqueeze(0)                                                # (1, C, K)
+        v_k, two_k = valid.unsqueeze(1), two.unsqueeze(1)                         # (N, 1, K)
+        e0 = i0.unsqueeze(1).expand(N, C, K)
+        e1 = i1.unsqueeze(1).expand(N, C, K)
+        none = torch.full_like(e0, -1)
+        drum_l = torch.where(two_k, torch.where(b, e1, e0), torch.where(b, none, e0))
+        drum_r = torch.where(two_k, torch.where(b, e0, e1), torch.where(b, e0, none))
+        drum = torch.where(v_k.unsqueeze(-1), torch.stack([drum_l, drum_r], dim=-1), -1)   # (N, C, K, 2)
+        hit = drum >= 0
+        d_idx = drum.clamp(min=0)
+        tgt = drum_pos[torch.arange(N, device=dev).view(N, 1, 1, 1), d_idx]       # (N, C, K, 2, 3) 드럼 중심
 
+        # 이벤트 k 직전 팔 상태: 그 팔이 k 앞에서 친 마지막 이벤트 j 가 있으면 (드럼 중심, 속도 0, 시각 t_j), 없으면 처음 상태
+        kk = torch.arange(K, device=dev).view(1, 1, K, 1)
+        upto = torch.cummax(torch.where(hit, kk, -1), dim=2).values               # k 까지 (포함) 마지막 타격 이벤트
+        prev = torch.cat([torch.full_like(upto[:, :, :1], -1), upto[:, :, :-1]], dim=2)   # k 앞 (제외)
+        has_prev = prev >= 0
+        pc = prev.clamp(min=0)
+        hp3 = has_prev.unsqueeze(-1)
+        pos = torch.where(hp3, tgt.gather(2, pc.unsqueeze(-1).expand(-1, -1, -1, -1, 3)), tip_pos.view(N, 1, 1, 2, 3))
+        vel = torch.where(hp3, torch.zeros_like(tgt), tip_vel.view(N, 1, 1, 2, 3))
+        t_prev = t_step.view(N, 1, K, 1).expand(N, C, K, 2).gather(2, pc)        # 그 이벤트 시각 [step]
+        t_move = torch.where(has_prev, t_prev, torch.zeros_like(t_prev))           # 그 상태가 성립한 시각 [step, now=0]
+        t_last = torch.where(has_prev, t_prev, (-since_hit_step.float()).view(N, 1, 1, 2))   # 마지막 타격 시각 [step]
+
+        # 항목별 비용 (치는 팔만, 이벤트 할인 gamma^k)
+        t_k = t_step.view(N, 1, K, 1)
+        delta = tgt - pos
+        dt_s = ((t_k - t_move) * self.step_dt).clamp(min=cfg.dt_eps_s)
+        v_req = delta / dt_s.unsqueeze(-1)
+        c_d = torch.linalg.norm(delta, dim=-1) / cfg.d_ref
+        c_v = ((vel - v_req) ** 2).sum(dim=-1) / (cfg.v_ref ** 2)
+        gap_s = (t_k - t_last) * self.step_dt
+        c_r = (1.0 - gap_s / cfg.t_rearm_s).clamp(min=0.0) ** 2
+        g = torch.tensor([cfg.gamma ** k for k in range(K)], device=dev).view(1, 1, K, 1)
+        hf = hit.float() * g
+        role = self.role[torch.arange(2, device=dev).view(1, 1, 1, 2), d_idx]     # (N, C, K, 2)
+        terms = torch.stack([hf * cfg.lambda_m * cfg.w_d * c_d,
+                             hf * cfg.lambda_m * cfg.w_v * c_v,
+                             hf * cfg.lambda_m * cfg.w_rearm * c_r,
+                             hf * cfg.lambda_r * role], dim=-1)                   # (N, C, K, 2, 4)
+        # 합은 이벤트 순서 (k, 왼 -> 오) 대로 더함: 순서가 바뀌면 마지막 자리가 달라져 동점 조합 선택이 바뀔 수 있음
+        acc = torch.zeros((N, C, len(self.TERMS)), device=dev)
         for k in range(K):
-            b = self.bits[:, k].view(1, C)                                        # (1,C)
-            v_k = valid[:, k].view(N, 1)
-            two_k = two[:, k].view(N, 1)
-            e0 = i0[:, k].view(N, 1).expand(N, C)
-            e1 = i1[:, k].view(N, 1).expand(N, C)
-            none = torch.full_like(e0, -1)
-            drum_l = torch.where(two_k, torch.where(b, e1, e0), torch.where(b, none, e0))
-            drum_r = torch.where(two_k, torch.where(b, e0, e1), torch.where(b, e0, none))
-            drum_l = torch.where(v_k, drum_l, none)
-            drum_r = torch.where(v_k, drum_r, none)
-            t_k = t_step[:, k].view(N, 1)
-            g = cfg.gamma ** k
-
-            for a, drum_a in ((0, drum_l), (1, drum_r)):
-                hit = drum_a >= 0                                                 # (N,C)
-                d_idx = drum_a.clamp(min=0)
-                tgt = drum_pos[n_ar, d_idx]                                       # (N,C,3) 드럼 중심
-                delta = tgt - pos[:, :, a]
-                dt_s = ((t_k - t_move[:, :, a]) * self.step_dt).clamp(min=cfg.dt_eps_s)
-                v_req = delta / dt_s.unsqueeze(-1)
-                c_d = torch.linalg.norm(delta, dim=-1) / cfg.d_ref
-                c_v = ((vel[:, :, a] - v_req) ** 2).sum(dim=-1) / (cfg.v_ref ** 2)
-                gap_s = (t_k - t_last[:, :, a]) * self.step_dt
-                c_r = (1.0 - gap_s / cfg.t_rearm_s).clamp(min=0.0) ** 2
-                hf = hit.float() * g
-                cost["d"] += hf * cfg.lambda_m * cfg.w_d * c_d
-                cost["v"] += hf * cfg.lambda_m * cfg.w_v * c_v
-                cost["rearm"] += hf * cfg.lambda_m * cfg.w_rearm * c_r
-                cost["role"] += hf * cfg.lambda_r * self.role[a][d_idx]
-
-                # 치는 팔 상태 갱신: 타격 시각에 드럼 중심, 속도 0
-                h3 = hit.unsqueeze(-1)
-                pos[:, :, a] = torch.where(h3, tgt, pos[:, :, a])
-                vel[:, :, a] = torch.where(h3, torch.zeros_like(tgt), vel[:, :, a])
-                t_move[:, :, a] = torch.where(hit, t_k.expand(N, C), t_move[:, :, a])
-                t_last[:, :, a] = torch.where(hit, t_k.expand(N, C), t_last[:, :, a])
-                last_drum[:, :, a] = torch.where(hit, drum_a, last_drum[:, :, a])
+            for a in (0, 1):
+                acc += terms[:, :, k, a]
+        cost = {name: acc[..., i] for i, name in enumerate(self.TERMS)}
 
         total = sum(cost.values())                                                # (N,C)
         bits_l = self.bits.unsqueeze(0)                                           # (1,C,K)

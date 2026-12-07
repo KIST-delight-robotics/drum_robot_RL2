@@ -66,19 +66,15 @@ class NoteAssigner:
         # 플래너 배정 ev_arm (N, K, M) (이벤트별 드럼 담당 손, -1 없음) + 다음 음표 next_hits (N, K, M+2)
         # -> 손별 가장 이른 음표: 드럼 (N, 2), 남은 시간 0~1 (N, 2, 없으면 1), 있음 (N, 2), 악보 세기 (N, 2, 없으면 0)
         N, K, M = ev_arm.shape
-        dev = ev_arm.device
-        drum = torch.zeros((N, 2), dtype=torch.long, device=dev)
-        t = torch.ones((N, 2), device=dev)
-        valid = torch.zeros((N, 2), dtype=torch.bool, device=dev)
-        grade = torch.zeros((N, 2), device=dev)
-        for a in (0, 1):
-            for k in reversed(range(K)):                    # 뒤에서부터 덮어써서 가장 이른 음표가 남음
-                mask = ev_arm[:, k] == a                    # (N, M) 이벤트 k에서 손 a가 맡은 드럼
-                has = mask.any(dim=-1)
-                drum[:, a] = torch.where(has, mask.int().argmax(dim=-1), drum[:, a])
-                t[:, a] = torch.where(has, next_hits[:, k, M], t[:, a])
-                grade[:, a] = torch.where(has, (next_hits[:, k, :M] * mask.float()).amax(dim=-1), grade[:, a])   # next_hits 앞 M칸 = 악보 값 = 세기
-                valid[:, a] |= has
+        mask = ev_arm.unsqueeze(1) == torch.arange(2, device=ev_arm.device).view(1, 2, 1, 1)   # (N, 2, K, M) 손 a 가 이벤트 k 에서 맡은 드럼
+        has = mask.any(dim=-1)                                                   # (N, 2, K)
+        valid = has.any(dim=-1)                                                  # (N, 2)
+        k0 = has.int().argmax(dim=-1)                                            # (N, 2) 손별 가장 이른 이벤트 (argmax = 첫 번째 최대)
+        m0 = mask.gather(2, k0[:, :, None, None].expand(N, 2, 1, M))[:, :, 0]   # (N, 2, M) 그 이벤트에서 맡은 드럼
+        nh = next_hits.gather(1, k0.view(N, 2, 1).expand(N, 2, M + 2))            # (N, 2, M+2) 그 이벤트의 다음 음표 행
+        drum = torch.where(valid, m0.int().argmax(dim=-1), 0)
+        t = torch.where(valid, nh[:, :, M], 1.0)
+        grade = torch.where(valid, (nh[:, :, :M] * m0.float()).amax(dim=-1), 0.0)   # next_hits 앞 M칸 = 악보 값 = 세기
         return drum, t, valid, grade
 
     def _already_matched(self, score: ScoreMatcher, steps: torch.Tensor) -> torch.Tensor:

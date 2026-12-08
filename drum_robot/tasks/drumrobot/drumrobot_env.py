@@ -65,6 +65,7 @@ class DrumRobotEnv(DirectRLEnv):
 
         self.episode_length_step = int(self.cfg.episode_length_s / self.step_dt)
         self.steps = torch.zeros((N,), device=self.device, dtype=torch.int64)
+        self.steps_cpu = 0      # 위 steps 의 CPU 사본 (모든 env 가 같은 스텝에 시작·리셋 -> 값 하나). 리셋 시점을 GPU 동기화 없이 정함 (step)
         # NaN 기록 [보상, 관측]: 매 스텝 GPU 에서 누적만 하고 (동기화 없음) PPO 업데이트 전에 check_nan() 이 확인
         self.nan_seen = torch.zeros(2, device=self.device, dtype=torch.bool)
 
@@ -163,6 +164,56 @@ class DrumRobotEnv(DirectRLEnv):
         self.visualizer = Visualizer(self.cfg.visualizer, list(self.instruments.all.keys()), N,
                                      near_time=hit_window_step / (max_lookahead_step - 1))
 
+    def step(self, action: torch.Tensor):
+        # Isaac Lab 2.3.2 DirectRLEnv.step 복사. 바꾼 곳은 리셋 부분뿐 (Isaac Lab 을 올리면 원본과 다시 맞춰 볼 것)
+        # 원본은 reset_buf.nonzero() 로 리셋할 env 를 찾음 = 매 스텝 GPU -> CPU 동기화 (CPU 가 GPU 작업이 다 끝날 때까지 대기)
+        # 여기 종료는 시간 초과뿐이고 모든 env 가 같은 스텝에 시작하므로 (_reset_idx 는 전체만) 리셋 시점을 CPU 사본 steps_cpu 로 정함
+        # GPU 판정 (reset_buf) 과 다르면 _assert_async 가 멈춤 (동기화 없음)
+        action = action.to(self.device)
+        if self.cfg.action_noise_model:
+            action = self._action_noise_model(action)
+
+        self._pre_physics_step(action)
+
+        is_rendering = self.sim.has_gui() or self.sim.has_rtx_sensors()
+
+        for _ in range(self.cfg.decimation):
+            self._sim_step_counter += 1
+            self._apply_action()
+            self.scene.write_data_to_sim()
+            self.sim.step(render=False)
+            if self._sim_step_counter % self.cfg.sim.render_interval == 0 and is_rendering:
+                self.sim.render()
+            self.scene.update(dt=self.physics_dt)
+
+        self.episode_length_buf += 1
+        self.common_step_counter += 1
+
+        self.reset_terminated[:], self.reset_time_outs[:] = self._get_dones()
+        self.reset_buf = self.reset_terminated | self.reset_time_outs
+        self.reward_buf = self._get_rewards()
+
+        # (바꾼 곳) 리셋: 시간 초과 스텝이면 전체 env
+        if self.steps_cpu >= self.episode_length_step - 1:
+            torch._assert_async(self.reset_buf.all(), "reset_buf differs from the CPU episode clock (expected all envs)")
+            self._reset_idx(self.robot._ALL_INDICES)
+            if self.sim.has_rtx_sensors() and self.cfg.num_rerenders_on_reset > 0:
+                for _ in range(self.cfg.num_rerenders_on_reset):
+                    self.sim.render()
+        else:
+            torch._assert_async(~self.reset_buf.any(), "reset_buf differs from the CPU episode clock (expected no env)")
+
+        if self.cfg.events:
+            if "interval" in self.event_manager.available_modes:
+                self.event_manager.apply(mode="interval", dt=self.step_dt)
+
+        self.obs_buf = self._get_observations()
+
+        if self.cfg.observation_noise_model:
+            self.obs_buf["policy"] = self._observation_noise_model(self.obs_buf["policy"])
+
+        return self.obs_buf, self.reward_buf, self.reset_terminated, self.reset_time_outs, self.extras
+
     def _setup_scene(self):
         parts = DrumScene(self.cfg.drum_scene, self.scene, self.device)
         self.robot, self.drums = parts.robot, parts.drums                          # Isaac Lab·tests 가 env.robot 등으로 직접 씀
@@ -213,6 +264,7 @@ class DrumRobotEnv(DirectRLEnv):
     def _get_dones(self) -> tuple[torch.Tensor, torch.Tensor]:
         # 시간 초과만 (넘어짐 같은 실패 종료 없음)
         self.steps += 1
+        self.steps_cpu += 1
         time_out = self.steps >= self.episode_length_step - 1
         died = torch.zeros((self.num_envs,), device=self.device, dtype=torch.bool)
         return died, time_out
@@ -295,6 +347,8 @@ class DrumRobotEnv(DirectRLEnv):
     def _reset_idx(self, env_ids: Sequence[int] | None):
         if env_ids is None:
             env_ids = self.robot._ALL_INDICES   # type: ignore[arg-type]
+        if len(env_ids) != self.num_envs:
+            raise ValueError(f"Only full resets are supported (shared episode clock steps_cpu, see step), got {len(env_ids)} of {self.num_envs} envs")
         super()._reset_idx(env_ids)             # type: ignore[arg-type]
 
         self.drum_rand.reset(env_ids, self.scene.env_origins)                    # 드럼 위치 노이즈 -> self.drum_pos
@@ -321,6 +375,7 @@ class DrumRobotEnv(DirectRLEnv):
         self.hands.reset(env_ids)
 
         self.steps[env_ids] = 0
+        self.steps_cpu = 0
         self.visualizer.reset(self.drum_pos)
 
     def _get_observations(self) -> dict:

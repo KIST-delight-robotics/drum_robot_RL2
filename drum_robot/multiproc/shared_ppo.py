@@ -14,13 +14,16 @@ rollout 끝
              (이 대기 뒤에야 메모리에 다시 씀: 학습 rank 가 다 읽기 전에 덮어쓰지 않음)
 
 로그·체크포인트는 학습 rank 만 (나머지는 write_interval·checkpoint_interval 0 으로 만듦)
+학습 rank 는 진행 표시용으로 최근 에피소드 평균 보상 (episode_return) 과 마지막 체크포인트 (last_checkpoint) 를 들고 있음
 K=1 이면 계산이 skrl PPO + SequentialTrainer 와 같음 (통계도 같은 값, 같은 스텝 번호)
 """
 
 from __future__ import annotations
 
+import os
 from typing import Any, Callable
 
+import numpy as np
 import torch
 from skrl.agents.torch.base import Agent
 from skrl.agents.torch.ppo import PPO
@@ -43,6 +46,8 @@ class SharedPPO(PPO):
         self.env_check = env_check
         self.info_key = info_key
         self.learner = channel.rank == 0
+        self.episode_return: float | None = None    # 최근 끝난 에피소드 평균 보상 (진행 표시)
+        self.last_checkpoint: str | None = None     # 마지막으로 저장한 체크포인트 (진행 표시)
 
     def init(self, trainer_cfg: dict | None = None) -> None:
         # 공유 텐서·이벤트 만들기는 모든 rank 가 같은 순서로 (제어 채널 집합 연산)
@@ -121,6 +126,13 @@ class SharedPPO(PPO):
             Agent.post_interaction(self, timestep, timesteps)
         self.sync_params()
 
+    def write_checkpoint(self, timestep: int, timesteps: int) -> None:
+        # skrl 그대로 저장 + 진행 표시용 설명 (best_agent.pt 를 이번에 새로 썼는지 포함)
+        best = bool(self.checkpoint_best_modules["modules"]) and not self.checkpoint_best_modules["saved"]
+        super().write_checkpoint(timestep, timesteps)
+        self.last_checkpoint = (f"{os.path.join(self.experiment_dir, 'checkpoints')} step {timestep}"
+                                + (f", best_agent.pt updated (return {self.checkpoint_best_modules['reward']:.2f})" if best else ""))
+
     def _replay_tracking(self, timestep: int, timesteps: int):
         # 방금 끝난 rollout 의 스텝 t0..timestep 을 skrl 과 같은 순서로: 보상·에피소드 통계 -> Info -> (마지막 스텝 빼고) 체크포인트·텐서보드
         # 전체 K·N env 기준 (env 순서 = rank 순서, 단일 프로세스 K·N env 와 같은 배치)
@@ -132,6 +144,8 @@ class SharedPPO(PPO):
         info = self._info.mean(dim=1).tolist()                                    # (T, 항목) rank 평균 (rank 당 env 수가 같음)
         for i in range(T):
             Agent.record_transition(self, None, None, self._raw_rewards[i], None, term[i], trunc[i], None, t0 + i, timesteps)
+            if len(self._track_rewards):            # 텐서보드 기록 때 비워지므로 그 전에 읽음
+                self.episode_return = float(np.mean(self._track_rewards))
             for k, v in zip(self._info_names, info[i]):
                 self.track_data(f"Info / {k}", v)
             if i < T - 1:

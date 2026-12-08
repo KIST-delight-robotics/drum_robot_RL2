@@ -13,7 +13,7 @@ import torch
 import tqdm
 from skrl.trainers.torch import SequentialTrainer
 
-from .progress import ProgressFile
+from .progress import ProgressFile, ProgressState
 from .shared_ppo import SharedPPO
 
 PROGRESS_WRITE_S = 1.0     # 진행 파일 쓰는 간격 [s] (launcher 갱신 줄 2 초보다 짧게)
@@ -42,9 +42,12 @@ class SharedTrainer(SequentialTrainer):
             agent.post_interaction(timestep=timestep, timesteps=self.timesteps)
             states = next_states
             if agent.learner and time.time() - last_write > PROGRESS_WRITE_S:
-                self.progress.write(timestep + 1, self.timesteps)
+                self._write_progress(agent, timestep + 1)
                 last_write = time.time()
         if agent.learner:
-            self.progress.write(self.timesteps, self.timesteps)
+            self._write_progress(agent, self.timesteps)
         if agent.write_interval > 0:
             agent.writer.close()
+
+    def _write_progress(self, agent: SharedPPO, timestep: int):
+        self.progress.write(ProgressState(timestep, self.timesteps, time.time(), agent.episode_return, agent.last_checkpoint))

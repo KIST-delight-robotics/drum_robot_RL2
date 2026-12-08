@@ -24,7 +24,8 @@ parser.add_argument("--no_mps", action="store_true", help="no MPS daemon (kernel
 parser.add_argument("--seed", type=int, default=None, help="seed of rank r = seed + r")
 parser.add_argument("--max_iterations", type=int, default=None)
 parser.add_argument("--checkpoint", type=str, default=None)
-parser.add_argument("--progress_interval", type=float, default=60.0, help="seconds between progress lines (step, speed, ETA)")
+parser.add_argument("--progress_interval", type=float, default=600.0,
+                    help="seconds between kept progress lines (a terminal also gets a live line every 2 s)")
 args_cli, _ = parser.parse_known_args()
 
 if "--mp_rank" not in sys.argv:                  # worker 는 launcher 가 --mp_rank 등을 붙여 실행

@@ -16,7 +16,7 @@ from skrl.trainers.torch import SequentialTrainer
 from .progress import ProgressFile
 from .shared_ppo import SharedPPO
 
-PROGRESS_WRITE_S = 5.0     # 진행 파일 쓰는 간격 [s]
+PROGRESS_WRITE_S = 1.0     # 진행 파일 쓰는 간격 [s] (launcher 갱신 줄 2 초보다 짧게)
 
 
 class SharedTrainer(SequentialTrainer):

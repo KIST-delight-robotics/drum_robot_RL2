@@ -49,14 +49,24 @@ class DrumRobotEnvCfg(DirectRLEnvCfg):
     reward: RewardCfg = RewardCfg()                         # 보상 (components/reward.py)
     robot_initializer: RobotInitializerCfg = RobotInitializerCfg()   # 시작 자세 (components/robot_initializer.py)
     visualizer: VisualizerCfg = VisualizerCfg()             # 화면 표시 (env/visualizer.py, 학습 기본 꺼짐)
-    cuda_graph: StepGraphCfg = StepGraphCfg()               # 보상·관측 계산 CUDA Graph (env/step_graph.py, 기본 켜짐)
+    cuda_graph: StepGraphCfg = StepGraphCfg()               # 행동·물리 스텝·보상·관측 계산 CUDA Graph (env/step_graph.py, 기본 켜짐)
 
     # Simulation
     sim: SimulationCfg = SimulationCfg(
         dt=SIM_DT,
         device=DEVICE,
         render_interval=decimation,
-        physx=PhysxCfg(bounce_threshold_velocity=0.1),  # 기본 0.5m/s 이하 충돌은 반발 무시 → 낮춤
+        physx=PhysxCfg(
+            bounce_threshold_velocity=0.1,  # 기본 0.5m/s 이하 충돌은 반발 무시 → 낮춤
+            # PhysX GPU 버퍼 용량: Isaac Lab 기본값은 이 장면에 수십~수백 배 커서 프로세스당 VRAM ~1.9 GB 낭비 (다중 프로세스 학습의 걸림돌)
+            # 4096 env, 무작위 행동·리셋 400 스텝에서 PhysX 가 보고한 최대 필요량의 16~35배로 줄임 (물리 결과 비트 단위 동일 확인)
+            # 넘치면 PhysX 가 로그에 overflow 경고를 냄 -> env 를 크게 늘리거나 접촉이 많은 장면으로 바꾸면 다시 잴 것
+            gpu_found_lost_aggregate_pairs_capacity=2**20,  # 최대 필요 57,344  (기본 2**25)
+            gpu_found_lost_pairs_capacity=2**20,            # 최대 필요 36,864  (기본 2**21)
+            gpu_total_aggregate_pairs_capacity=2**19,       # 최대 필요 31,434  (기본 2**21)
+            gpu_max_rigid_contact_count=2**18,              # 최대 필요 7,473   (기본 2**23)
+            gpu_temp_buffer_capacity=2**21,                 # 최대 필요 123,508 (기본 2**24)
+        ),
         # 장면 기본 재질: 재질이 없는 스틱 캡슐·로봇 링크가 사용
         physics_material=sim_utils.RigidBodyMaterialCfg(
             restitution=0.0,

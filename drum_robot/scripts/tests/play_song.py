@@ -213,9 +213,9 @@ def _apply_jerk_ref(u):
 def _shrink_midi_dataset():
     # 재생은 MIDI 마디를 안 씀 (env 1개라 int(1 × score_ratio) = 0, 악보 = 곡). 그런데 env 생성 때 MIDI 마디 전체 × 에피소드 길이
     # 텐서를 GPU에 만들어서 긴 곡(--slow 3 이상)은 메모리 부족 -> 이 프로세스 안에서만 MIDI 파일 하나로 만듦 (레포 파일은 그대로)
-    from drum_robot.tasks.drumrobot.components.robotic_drum_score import RDS
+    from drum_robot.tasks.drumrobot.components.midi_score_bank import MidiScoreBank
 
-    orig_build = RDS._build_rds_dataset
+    orig_build = MidiScoreBank._build_rds_dataset
 
     def _build_one(self, midi_files):
         for f in midi_files:                                         # 쓸 수 있는 마디가 나오는 첫 파일
@@ -225,7 +225,7 @@ def _shrink_midi_dataset():
                 continue
         return orig_build(self, midi_files)
 
-    RDS._build_rds_dataset = _build_one
+    MidiScoreBank._build_rds_dataset = _build_one
 
 
 def _patched_make(*args, **kwargs):
@@ -267,7 +267,7 @@ def _patched_make(*args, **kwargs):
 
     # 조건 고정: 시작 자세 = 스네어·스네어 쌍 (관절 노이즈 0)
     ri = u.robot_initializer
-    k = ri.cfg.drum_pairs.index(START_PAIR)
+    k = [tuple(p) for p in ri.cfg.drum_pairs].index(START_PAIR)         # hydra 가 cfg 의 tuple 을 list 로 바꿔서 tuple 로 비교
     ri.reset_init_pos = lambda env_ids: (ri.pos_angle[k].expand(len(env_ids), -1).clone(),
                                          ri.pair_drum_idx[k].expand(len(env_ids), -1).clone())
 

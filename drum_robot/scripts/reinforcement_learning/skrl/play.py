@@ -100,7 +100,6 @@ from isaaclab.envs import (                                                     
 from isaaclab.utils.dict import print_dict                                                              # type: ignore[arg-type]
 
 from isaaclab_rl.skrl import SkrlVecEnvWrapper                                                          # type: ignore[arg-type]
-from isaaclab_rl.utils.pretrained_checkpoint import get_published_pretrained_checkpoint                 # type: ignore[arg-type]
 
 import isaaclab_tasks  # noqa: F401                                                                     # type: ignore[arg-type]
 from isaaclab_tasks.utils import get_checkpoint_path                                                    # type: ignore[arg-type]
@@ -150,6 +149,9 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, expe
     print(f"[INFO] Loading experiment from directory: {log_root_path}")
     # get checkpoint path
     if args_cli.use_pretrained_checkpoint:
+        # 설치된 Isaac Lab 2.3.0 에는 isaaclab_rl.utils 가 없어서, 이 옵션을 쓸 때만 가져온다
+        from isaaclab_rl.utils.pretrained_checkpoint import get_published_pretrained_checkpoint
+
         resume_path = get_published_pretrained_checkpoint("skrl", train_task_name)
         if not resume_path:
             print("[INFO] Unfortunately a pre-trained checkpoint is currently unavailable for this task.")

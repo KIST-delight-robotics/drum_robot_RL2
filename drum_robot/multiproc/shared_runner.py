@@ -11,6 +11,7 @@ import functools
 from skrl.utils.runner.torch import Runner
 
 from .control_channel import ControlChannel
+from .progress import ProgressFile
 from .shared_memory import SharedMemory
 from .shared_ppo import SharedPPO
 from .shared_trainer import SharedTrainer
@@ -19,12 +20,13 @@ SUPPORTED = {"agent": "ppo", "memory": "randommemory", "trainer": "sequentialtra
 
 
 class SharedRunner(Runner):
-    def __init__(self, env, cfg: dict, channel: ControlChannel):
-        # env: skrl 로 감싼 Isaac Lab env (이 rank 의 N 개)
+    def __init__(self, env, cfg: dict, channel: ControlChannel, progress: ProgressFile):
+        # env: skrl 로 감싼 Isaac Lab env (이 rank 의 N 개), progress: 학습 진행 파일 (학습 rank 가 씀)
         for part, name in SUPPORTED.items():
             if cfg[part]["class"].lower() != name:
                 raise ValueError(f"Multi-process training supports only {part}.class = {name}, got {cfg[part]['class']}")
         self.channel = channel
+        self.progress = progress
         self.env_check = env.unwrapped.check_nan
         self.info_key = cfg["trainer"]["environment_info"]
         super().__init__(env, cfg)
@@ -36,7 +38,7 @@ class SharedRunner(Runner):
         if n == "ppo":
             return functools.partial(SharedPPO, channel=self.channel, env_check=self.env_check, info_key=self.info_key)
         if n == "sequentialtrainer":
-            return SharedTrainer
+            return functools.partial(SharedTrainer, progress=self.progress)
         return super()._component(name)
 
     def _memory(self, num_envs: int, device, memory_size: int) -> SharedMemory:

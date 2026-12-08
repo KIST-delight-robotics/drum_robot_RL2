@@ -1,24 +1,34 @@
 """
 skrl SequentialTrainer 의 단일 agent 학습 루프를 SharedPPO 용으로
 다른 점: 시작할 때 학습 rank 파라미터를 모든 rank 로 복사, Info 기록은 SharedPPO 가 (rollout 끝에 전체 worker 기준)
+        학습 rank 는 진행 상황을 ProgressFile 에 씀 (launcher 가 화면에 출력)
 """
 
 from __future__ import annotations
 
 import sys
+import time
 
 import torch
 import tqdm
 from skrl.trainers.torch import SequentialTrainer
 
+from .progress import ProgressFile
 from .shared_ppo import SharedPPO
+
+PROGRESS_WRITE_S = 5.0     # 진행 파일 쓰는 간격 [s]
 
 
 class SharedTrainer(SequentialTrainer):
+    def __init__(self, progress: ProgressFile, **kwargs):
+        super().__init__(**kwargs)
+        self.progress = progress
+
     def single_agent_train(self) -> None:
         agent: SharedPPO = self.agents
         states, infos = self.env.reset()
         agent.sync_params()
+        last_write = 0.0
         for timestep in tqdm.tqdm(range(self.initial_timestep, self.timesteps), disable=self.disable_progressbar, file=sys.stdout):
             agent.pre_interaction(timestep=timestep, timesteps=self.timesteps)
             with torch.no_grad():
@@ -31,5 +41,10 @@ class SharedTrainer(SequentialTrainer):
                                         timestep=timestep, timesteps=self.timesteps)
             agent.post_interaction(timestep=timestep, timesteps=self.timesteps)
             states = next_states
+            if agent.learner and time.time() - last_write > PROGRESS_WRITE_S:
+                self.progress.write(timestep + 1, self.timesteps)
+                last_write = time.time()
+        if agent.learner:
+            self.progress.write(self.timesteps, self.timesteps)
         if agent.write_interval > 0:
             agent.writer.close()

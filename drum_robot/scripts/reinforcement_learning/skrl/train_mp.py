@@ -8,7 +8,7 @@ Single GPU + Multi Process PPO 학습: 프로세스 K 개가 각자 Isaac Sim (e
 
 실행 (레포 루트, 가상환경 켜고)
   python drum_robot/scripts/reinforcement_learning/skrl/train_mp.py --task DrumRobot-drum_robot-Direct-v0 --procs 2 --envs 2048 --gpu 1
-  옵션: --max_iterations, --seed, --checkpoint (rank 0 이 읽어 모든 rank 로), --no_mps, hydra 설정 덮어쓰기
+  옵션: --max_iterations (기본 = agent yaml trainer.timesteps / rollouts), --progress_interval, --seed, --checkpoint (rank 0 이 읽어 모든 rank 로), --no_mps, hydra 설정 덮어쓰기
 """
 
 import argparse
@@ -24,6 +24,7 @@ parser.add_argument("--no_mps", action="store_true", help="no MPS daemon (kernel
 parser.add_argument("--seed", type=int, default=None, help="seed of rank r = seed + r")
 parser.add_argument("--max_iterations", type=int, default=None)
 parser.add_argument("--checkpoint", type=str, default=None)
+parser.add_argument("--progress_interval", type=float, default=60.0, help="seconds between progress lines (step, speed, ETA)")
 args_cli, _ = parser.parse_known_args()
 
 if "--mp_rank" not in sys.argv:                  # worker 는 launcher 가 --mp_rank 등을 붙여 실행
@@ -33,7 +34,8 @@ if "--mp_rank" not in sys.argv:                  # worker 는 launcher 가 --mp_
 
     from drum_robot.multiproc.launcher import MultiProcCfg, ProcessLauncher, python_worker
 
-    cfg = MultiProcCfg(num_procs=args_cli.procs, envs_per_proc=args_cli.envs, gpu=args_cli.gpu, mps=not args_cli.no_mps)
+    cfg = MultiProcCfg(num_procs=args_cli.procs, envs_per_proc=args_cli.envs, gpu=args_cli.gpu, mps=not args_cli.no_mps,
+                        progress_interval_s=args_cli.progress_interval)
     work = tempfile.mkdtemp(prefix=f"train_mp_{datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}_")
     print(f"[train_mp] {cfg.num_procs} processes x {cfg.envs_per_proc} envs = {cfg.num_procs * cfg.envs_per_proc} envs total | GPU {cfg.gpu} | "
           f"MPS {'on' if cfg.mps else 'off'} | worker logs {work}")
@@ -61,6 +63,7 @@ from isaaclab_tasks.utils.hydra import hydra_task_config
 
 import drum_robot  # noqa: F401  gym.register
 from drum_robot.multiproc.control_channel import ControlChannel
+from drum_robot.multiproc.progress import ProgressFile
 from drum_robot.multiproc.shared_runner import SharedRunner
 
 
@@ -100,7 +103,7 @@ def main(env_cfg, agent_cfg: dict):
     w.mark_ready()
 
     channel = ControlChannel(w.rank, w.num_procs, w.port)
-    runner = SharedRunner(env, agent_cfg, channel)
+    runner = SharedRunner(env, agent_cfg, channel, ProgressFile(w.dir))
     if learner and args_cli.checkpoint:
         path = retrieve_file_path(args_cli.checkpoint)
         print(f"[INFO] Loading model checkpoint from: {path}")

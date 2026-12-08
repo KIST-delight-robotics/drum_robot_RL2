@@ -5,7 +5,7 @@ launcher
   1) MPS 데몬 (cfg.mps) 시작: 지정 GPU 전용, 사용자 전용 파이프 디렉터리
   2) worker 를 rank 순서대로 하나씩 실행: 앞 rank 가 준비 (WorkerArgs.mark_ready) 해야 다음을 띄움
      (Isaac Sim 여러 개를 동시에 초기화하면 크래시가 난 적이 있음, 원인 미확정)
-  3) 감시: 하나라도 비정상 종료하면 나머지 전부 종료. launcher 가 중단돼도 (Ctrl+C, SIGTERM) 같음
+  3) 감시: 학습 진행 상황을 일정 간격으로 출력 (ProgressReporter). 하나라도 비정상 종료하면 나머지 전부 종료. launcher 가 중단돼도 (Ctrl+C, SIGTERM) 같음
      실패한 worker 의 원인을 화면에 출력: 예외 요약 (error_{rank}.txt), 없으면 (시그널·크래시) 종료 원인 + 로그 끝부분
   4) 정리 (항상): worker 프로세스 그룹 전부 SIGKILL, MPS 데몬 종료
 worker 는 GPU 를 UUID 로 지정받아 (CUDA_VISIBLE_DEVICES) 자기 안에서는 cuda:0 하나만 봄
@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from .mps_daemon import MpsDaemon
+from .progress import ProgressFile, ProgressReporter
 
 LOG_TAIL_LINES = 15     # 예외 요약이 없을 때 보여 줄 worker 로그 끝 줄 수
 
@@ -35,6 +36,7 @@ class MultiProcCfg:
     gpu: int = 0                    # 모든 worker 가 쓰는 GPU 번호 (nvidia-smi 번호)
     mps: bool = True                # MPS 데몬 (서로 다른 프로세스 커널 동시 실행)
     init_timeout_s: float = 900.0   # worker 하나 초기화 제한 시간
+    progress_interval_s: float = 60.0   # 학습 진행 상황 출력 간격
 
 
 class WorkerArgs:
@@ -182,7 +184,11 @@ class ProcessLauncher:
         return True
 
     def _watch(self) -> int:
+        reporter = ProgressReporter(ProgressFile(self.work_dir), self.cfg.num_procs * self.cfg.envs_per_proc, self.cfg.progress_interval_s)
         while True:
+            line = reporter.poll()
+            if line:
+                self._log(line)
             codes = [p.poll() for p in self.procs]
             bad = [(k, c) for k, c in enumerate(codes) if c not in (None, 0)]
             if bad:

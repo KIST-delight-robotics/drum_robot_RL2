@@ -42,7 +42,7 @@ class StickSensing:
         return wrist_pos + math_utils.quat_apply(wrist_quat, off) - self.env_origins[:, None]
 
     def tip_velocity_of(self, wrist_quat: torch.Tensor, com_vel: torch.Tensor, ang_vel: torch.Tensor) -> torch.Tensor:
-        # 스틱 끝 속도 (N, 2, 3) = 손목 질량중심 속도 + 각속도 × (질량중심 -> 팁)  (플래너 입력, planner_test와 같은 값)
+        # 스틱 끝 속도 (N, 2, 3) = 손목 질량중심 속도 + 각속도 × (질량중심 -> 팁)  (플래너 입력)
         #   = 링크 원점 속도 + 각속도 × (링크 원점 -> 팁). 링크 원점 속도(body_link_lin_vel_w)를 쓰지 않는 이유:
         #   Isaac Lab 이 그 값을 낼 때마다 PhysX 에서 질량중심 위치를 CPU 로 읽어 GPU 로 복사함 (get_coms, env 수에 비례,
         #   물리 스텝마다) -> 메인 스레드 병목. 질량중심은 링크 좌표에서 고정(질량 랜덤화 없음)이라 한 번만 읽음

@@ -32,7 +32,7 @@ class DrumRobotEnvCfg(DirectRLEnvCfg):
     decimation: int = 3             # 정책(Policy) 업데이트 한 번당 시뮬레이션 스텝 수
     episode_length_s: float = 5.0   # 에피소드 최대 길이 (초)
     action_space: int = 9           # 로봇 제어 차원
-    observation_space: int = 90    # 관측 차원 (+ 목표 어깨 yaw 속도 θ̇1_d, θ̇2_d 2)
+    observation_space: int = 114   # 관측 차원 (+ 목표 어깨 yaw 속도 θ̇1_d, θ̇2_d 2)
     state_space: int = 0
 
     # 단계별 설정 (정의는 각 처리 파일 옆, 여기서 조립 -> 런의 params/env.yaml 에 기록되고 명령줄로 덮어쓸 수 있음)

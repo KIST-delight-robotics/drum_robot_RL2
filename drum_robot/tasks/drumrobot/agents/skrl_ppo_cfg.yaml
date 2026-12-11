@@ -1,4 +1,4 @@
-seed: 42
+seed: 43
 
 models:
   policy:
@@ -58,5 +58,5 @@ agent:
 
 trainer:
   class: SequentialTrainer
-  timesteps: 500000 #1000000
+  timesteps: 2000000 #1000000
   environment_info: log

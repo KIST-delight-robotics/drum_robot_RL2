@@ -12,8 +12,15 @@
     <이름>_self.csv    : 자기 충돌 쌍마다 한 줄 (env 0번, 닿아 있는 스텝마다, 같은 쌍은 스텝당 한 번)
         t [s], link_a, link_b (닿은 두 링크, 이름순), kind (arm_arm 팔끼리 / arm_body 팔–몸통 / same_arm 같은 팔),
         force_N (그 스텝 물리 스텝 중 최대 접촉 힘 [N], 0.001 N 넘으면 접촉 = 환경 자기 충돌 판정과 같음)
+    <이름>_arms.csv    : 스텝마다 손별 한 줄 (env 0번, 보상 계산에 들어간 값 그대로)
+        t [s], arm (L/R), next_drum, next_s [s] (그 손 다음 음표와 남은 시간), next_done (이미 맞힘 1),
+        tip_x, tip_y, tip_z [m] (스틱 끝, env 좌표), dxy, dz [m] (다음 음표 드럼의 그 손 타격점까지 수평 거리, 판 윗면 위 높이),
+        touch_drum, touch_s [s] (스텝 끝에 닿아 있는 드럼과 이어진 접촉 시간), press (얹어 두기 비율 합),
+        q_waist, q_yaw, q_pitch, q_elbow, q_wrist [deg] (허리, 그 팔 어깨 1·어깨 2·팔꿈치·손목), a_yaw ~ a_wrist (행동 -1 ~ 1),
+        self_arm_arm, self_arm_body, self_same_arm (자기 충돌 0/1)
+    <이름>_hitpos.csv  : 손별·드럼별 타격점 [m] (env 좌표, z = 판 윗면)
     곡 끝 요약에 자기 충돌 종류별 스텝 수, 쌍별 스텝 수·처음 시각·최대 힘도 출력
-play_song.py, align_record.py 는 그대로 (이 프로세스 안에서만 AlignRecorder 를 감쌈). 기존 csv·txt 도 그대로 저장됨
+play_song.py 는 그대로 (이 프로세스 안에서만 기록 클래스 SongRecorder 위에 HitRecorder 를 얹음). 기존 csv·txt 도 그대로 저장됨
 
 실행 (레포 루트에서)
     ~/RL_workspace/IsaacLab/isaaclab.sh -p drum_robot/scripts/tests/play_drumsolo_hits.py \
@@ -26,24 +33,30 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
-import align_record                         # play_song.py 가 여기서 AlignRecorder 를 가져감 -> 감싼 클래스로 바꿔 둠
 
 NAN = float("nan")
+ARM_COLS = ["t", "arm", "next_drum", "next_s", "next_done", "tip_x", "tip_y", "tip_z", "dxy", "dz", "touch_drum", "touch_s", "press",
+            "q_waist", "q_yaw", "q_pitch", "q_elbow", "q_wrist", "a_yaw", "a_pitch", "a_elbow", "a_wrist",
+            "self_arm_arm", "self_arm_body", "self_same_arm"]
 
 
-class HitAlignRecorder(align_record.AlignRecorder):
+class HitRecorder:
+    # play_song.py 의 SongRecorder 위에 얹는 부분 (맨 아래에서 합침: super() = SongRecorder)
     def __init__(self, env, *args, **kwargs):
         super().__init__(env, *args, **kwargs)
         arm, body = env.cfg.drum_scene.self_contact_arm, env.cfg.drum_scene.self_contact_body
         self.self_arm = arm                                                 # 자기 충돌 센서 팔 부위 8개 (env.self_contacts 순서)
         self.self_filt = [[b for b in body + arm if b != a] for a in arm]  # 센서마다 상대 부위 11개 (env._setup_scene 과 같은 순서)
+        jn = env.robot_interface.ctrl_joint_names
+        self.j_waist = jn.index("waist_joint")
+        self.arm_joint = [[jn.index(f"{s}_{p}") for p in ("shoulder_1", "shoulder_2", "elbow", "wrist")] for s in ("left", "right")]   # 손별 관절 4개 [왼손, 오른손]
         self._hit_reset()
         self._hit_printed = False
-        inner = env.reward_computer.compute                     # AlignRecorder 가 이미 감싼 compute
+        inner = env.reward_computer.compute                     # SongRecorder 가 이미 감싼 compute
         def compute(*a, **kw):
             out = inner(*a, **kw)
             self._hit_step(kw.get("hits"), kw.get("score"))
+            self._arm_step(kw)
             return out
         env.reward_computer.compute = compute
 
@@ -61,6 +74,26 @@ class HitAlignRecorder(align_record.AlignRecorder):
         self.last_change = torch.full((T, M), -1, dtype=torch.long, device=dev)
         self.n_change = torch.zeros((T, M), dtype=torch.long, device=dev)
         self.self_rows = []                                     # (t, 링크 a, 링크 b, 종류, 최대 힘 [N]) 자기 충돌 쌍
+        self.arm_rows = []                                      # ARM_COLS 순서, 스텝마다 손별 한 줄
+
+    def _arm_step(self, kw):
+        # 손별 한 줄 (env 0번): 다음 음표, 스틱 끝, 닿아 있는 드럼, 관절각·행동, 자기 충돌
+        t = self.h_step * self.dt
+        tip, hp = kw["tip_pos"][0], kw["hit_pos"][0]                        # (2, 3), (2, M, 3)
+        drum, valid, done = kw["arm_drum"][0].tolist(), kw["arm_valid"][0].tolist(), kw["arm_matched"][0].tolist()
+        t_s = (kw["arm_t"][0] * self.horizon_s).tolist()
+        ct = self.env.stick_hit.contact_time[0]                             # (2, M) 지금 이어지고 있는 접촉 시간 [s]
+        press = kw["hits"].press[0].sum(dim=-1).tolist()
+        q, act = kw["joint_pos"][0].rad2deg().tolist(), kw["actions"][0].tolist()
+        sc = [int(x) for x in kw["self_contact"][0].tolist()]
+        for a in range(2):
+            d = (tip[a] - hp[a, drum[a]]).tolist() if valid[a] else [NAN] * 3
+            ts, m = ct[a].max(dim=0)
+            j = self.arm_joint[a]
+            self.arm_rows.append([t, "LR"[a], self.names[drum[a]] if valid[a] else "", t_s[a] if valid[a] else NAN, int(done[a])]
+                                 + tip[a].tolist()
+                                 + [math.hypot(d[0], d[1]), d[2], self.names[m.item()] if ts.item() > 0 else "", ts.item(), press[a], q[self.j_waist]]
+                                 + [q[i] for i in j] + [act[i] for i in j] + sc)
 
     def _self_step(self, t):
         # 이번 스텝 자기 충돌 쌍 (env 0번): 환경과 같은 판정 (이번 정책 스텝의 물리 스텝 중 힘 > 1e-3 N)
@@ -153,8 +186,21 @@ class HitAlignRecorder(align_record.AlignRecorder):
             for t, a, b, kind, fn in self.self_rows:
                 f.write(",".join([f4(t), a, b, kind, f"{fn:.4f}"]) + "\n")
 
+        arms = path.with_name(path.stem + "_arms.csv")
+        with open(arms, "w") as f:
+            f.write(",".join(ARM_COLS) + "\n")
+            for r in self.arm_rows:
+                f.write(",".join(f4(v) if isinstance(v, float) else str(v) for v in r) + "\n")
+
+        hitpos = path.with_name(path.stem + "_hitpos.csv")
+        with open(hitpos, "w") as f:
+            f.write("arm,drum,x,y,z\n")
+            for a in range(2):
+                for m, n in enumerate(self.names):
+                    f.write(",".join(["LR"[a], n] + [f4(v) for v in self.env.hit_pos[0, a, m].tolist()]) + "\n")
+
         if not self._hit_printed:
-            print(f"[play_drumsolo_hits] 타격 기록: {notes.name}, {strikes.name}, {selfp.name}")
+            print(f"[play_drumsolo_hits] 타격 기록: {notes.name}, {strikes.name}, {selfp.name}, {arms.name}, {hitpos.name}")
             self._hit_printed = True
 
     def reward_summary(self):
@@ -172,6 +218,6 @@ class HitAlignRecorder(align_record.AlignRecorder):
         return lines
 
 
-align_record.AlignRecorder = HitAlignRecorder
 sys.argv = [str(HERE / "play_song.py"), f"--song={HERE.parents[1] / 'RDS' / 'DrumSolo.txt'}"] + sys.argv[1:]
-runpy.run_path(str(HERE / "play_song.py"), run_name="__main__")
+runpy.run_path(str(HERE / "play_song.py"), run_name="__main__",
+               init_globals={"wrap_recorder": lambda base: type("HitSongRecorder", (HitRecorder, base), {})})   # play_song.py 가 이 함수로 기록 클래스를 감쌈

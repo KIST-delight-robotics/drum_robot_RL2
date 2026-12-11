@@ -107,7 +107,7 @@ class SensorNoise:
 
 class DrumRandomizer:
     # 드럼 재질 (만들 때 한 번, 드럼별 범위는 Instruments) + 드럼 위치 노이즈 (리셋마다, cfg.drum_noise_scale)
-    def __init__(self, cfg: RandomizationCfg, drums: RigidObjectCollection, instruments: Instruments, num_envs: int, z_offset: float, device):
+    def __init__(self, cfg: RandomizationCfg, drums: RigidObjectCollection, instruments: Instruments, hit_points: dict, num_envs: int, z_offset: float, device):
         insts = list(instruments.all.values())
         self.drums = drums
         self.noise_scale = cfg.drum_noise_scale
@@ -118,6 +118,9 @@ class DrumRandomizer:
         self.friction = mu.to(device)
         self.default_pos = torch.tensor([inst.position for inst in insts], device=device, dtype=torch.float32)   # (M, 3) 윗면 중심
         self.pos = torch.zeros((num_envs, len(insts), 3), device=device, dtype=torch.float32)   # 지금 드럼 윗면 중심 (env 좌표), 리셋마다 노이즈
+        hit_xy = torch.tensor([[hit_points[n][2][:2] for n in instruments.all], [hit_points[n][0][:2] for n in instruments.all]], device=device, dtype=torch.float32)   # (2, M, 2) 손별 타격점 xy [왼손, 오른손] (실기 json)
+        self.hit_offset = hit_xy - self.default_pos[:, :2]                       # (2, M, 2) 드럼 중심 -> 손별 타격점
+        self.hit_pos = torch.zeros((num_envs, 2, len(insts), 3), device=device, dtype=torch.float32)   # 지금 손별 타격점 (env 좌표), z = 드럼 윗면
 
     def reset(self, env_ids: torch.Tensor, env_origins: torch.Tensor):
         # 드럼 위치 = 기본 위치 + 노이즈 -> self.pos, 시뮬레이션에 씀
@@ -131,6 +134,8 @@ class DrumRandomizer:
         pose[..., 3] = 1.0                                                      # 회전 없음 (w, x, y, z)
         self.drums.write_object_pose_to_sim(pose, env_ids=env_ids)
         self.pos[env_ids] = drum_pos
+        self.hit_pos[env_ids] = drum_pos[:, None]
+        self.hit_pos[env_ids, :, :, :2] += self.hit_offset
 
     @staticmethod
     def _randomize_material(drums: RigidObjectCollection, insts: list, num_envs: int) -> tuple[torch.Tensor, torch.Tensor]:

@@ -120,7 +120,7 @@ class DrumSceneCfg:
         prim_path=LINK_PRIM + "/left_wrist",
         filter_prim_paths_expr=DRUM_PATHS,  # 드럼별 접촉력을 따로 받음
         history_length=3,
-        track_contact_points=False,         # 실제 접촉 지점 (마지막 물리 스텝 것만). 학습은 안 씀, start_pose_view 가 켬 (켜면 Isaac Lab 갱신 경로라 느림)
+        track_contact_points=False,         # 실제 접촉 지점 (마지막 물리 스텝 것만). 학습은 안 씀 (켜면 Isaac Lab 갱신 경로라 느림)
         max_contact_data_count_per_prim=16, # 접촉 지점 버퍼 크기 (track_contact_points 일 때)
     )
     contact_R: ContactSensorCfg = contact_L.replace(prim_path=LINK_PRIM + "/right_wrist")

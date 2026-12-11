@@ -19,6 +19,7 @@ class StickHits:
     hit_time: torch.Tensor      # (N, 2, M) float  타격 시각 [스텝, 연속값] = 접촉이 시작된 물리 스텝 구간의 가운데
     impact_speed: torch.Tensor  # (N, 2, M) float  내려치는 속도 [m/s] (접촉 시작 직전 스틱 끝 수직 속도, 아래 +, 정상 타격 아니면 0)
     wrist_vel: torch.Tensor     # (N, 2, M) float  접촉 시작 직전 손목 각속도 [rad/s] (내려치는 방향 +, 정상 타격 아니면 0)
+    hit_xy: torch.Tensor        # (N, 2, M, 2) float  접촉이 시작된 물리 스텝이 끝난 뒤 스틱 끝 xy [m] (env 좌표, 정상 타격일 때만 의미)
     wrist_hist: torch.Tensor    # (N, 2, H) float  손목 각도 기록 [rad], 물리 스텝 단위, 시간 순 (마지막 D 칸 = 이번 정책 스텝)
     onset_idx: torch.Tensor     # (N, 2, M) long   접촉이 시작된 물리 스텝의 wrist_hist 위치 (그 칸 = 접촉 직전 손목 각도)
 
@@ -51,10 +52,11 @@ class StickHitDetector:
         self.contact_time[env_ids] = 0.0
         self.wrist_fresh[env_ids] = True
 
-    def step(self, contact_force: torch.Tensor, tip_vz_pre: torch.Tensor, wrist_vel_pre: torch.Tensor,
+    def step(self, contact_force: torch.Tensor, tip_vz_pre: torch.Tensor, tip_xy: torch.Tensor, wrist_vel_pre: torch.Tensor,
              wrist_pos_pre: torch.Tensor, steps: torch.Tensor) -> StickHits:
         # contact_force: (N, D, 2, M, 3) 물리 스텝별 스틱이 드럼에서 받은 힘 벡터 [N], 시간 순 (0이 가장 이른 물리 스텝)
         # tip_vz_pre:    (N, D, 2) 물리 스텝별 그 물리 스텝 직전 스틱 끝 수직 속도 [m/s]
+        # tip_xy:        (N, D, 2, 2) 물리 스텝별 그 물리 스텝이 끝난 뒤 스틱 끝 xy [m] (env 좌표)
         # wrist_vel_pre: (N, D, 2) 물리 스텝별 그 물리 스텝 직전 손목 각속도 [rad/s], 내려치는 방향 +
         # wrist_pos_pre: (N, D, 2) 물리 스텝별 그 물리 스텝 직전 손목 각도 [rad], 로봇 좌표계 드는 쪽 +
         # steps:         (N,) 현재 스텝. 이번 정책 스텝 구간 = (steps - 1, steps]
@@ -89,6 +91,7 @@ class StickHitDetector:
         impact_speed = -vz.gather(1, first.unsqueeze(1)).squeeze(1) * hit_per_arm   # 아래 + [m/s]
         wv = wrist_vel_pre[:, :, :, None].expand(-1, -1, -1, M)
         wrist_vel = wv.gather(1, first.unsqueeze(1)).squeeze(1) * hit_per_arm   # 내려치는 방향 + [rad/s]
+        hit_xy = tip_xy[:, :, :, None].expand(-1, -1, -1, M, -1).gather(1, first[:, None, :, :, None].expand(-1, -1, -1, -1, 2)).squeeze(1)   # (N, 2, M, 2)
 
         # 손목 각도 기록: 물리 스텝 단위로 뒤에 붙임 -> 이번 정책 스텝의 D개 = 마지막 [H-D, H)
         H = self.wrist_hist.shape[1]
@@ -108,6 +111,7 @@ class StickHitDetector:
             hit_time=hit_time,
             impact_speed=impact_speed,
             wrist_vel=wrist_vel,
+            hit_xy=hit_xy,
             wrist_hist=self.wrist_hist.permute(0, 2, 1),                        # (N, 2, H)
             onset_idx=H - D + first,
         )

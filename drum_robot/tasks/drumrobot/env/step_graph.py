@@ -28,7 +28,7 @@ from isaaclab.utils import configclass                          # pyright: ignor
 @configclass
 class StepGraphCfg:
     enabled: bool = True        # 행동·물리 스텝·보상·관측 계산을 CUDA Graph 로. 환경 안쪽에 hook 을 걸거나 텐서를 바꿔 끼우는 테스트는 False (replay 때 hook 이 안 불림)
-                                # 매 호출 때 읽음: 만든 뒤 첫 스텝 전에 꺼도 됨 (align_record)
+                                # 매 호출 때 읽음: 만든 뒤 첫 스텝 전에 꺼도 됨
     warmup_steps: int = 1       # 캡처 전 별도 stream 에서 그대로 실행하는 횟수 (실제 스텝)
 
 

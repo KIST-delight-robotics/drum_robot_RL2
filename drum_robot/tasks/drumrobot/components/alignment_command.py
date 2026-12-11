@@ -107,14 +107,14 @@ class AlignmentCommand:
             t=self.t,
         )
 
-    def reset(self, env_ids: torch.Tensor, drum_pos: torch.Tensor, init_drum: torch.Tensor, init_yaw: torch.Tensor):
-        # drum_pos:  (N, M, 3) 환경 좌표 (x, y는 IK 좌표와 같음)
+    def reset(self, env_ids: torch.Tensor, hit_pos: torch.Tensor, init_drum: torch.Tensor, init_yaw: torch.Tensor):
+        # hit_pos:   (N, 2, M, 3) 손별 타격점 [왼손, 오른손] 환경 좌표 (x, y는 IK 좌표와 같음)
         # init_drum: (n, 2) 시작 자세 드럼 [왼손, 오른손]
         # init_yaw:  (n, 2) 시작 어깨 yaw [오른, 왼] = 첫 θk_d
-        p = drum_pos[env_ids]                # (n, M, 3) 높이차까지 쓰므로 x, y, z
+        p = hit_pos[env_ids]                 # (n, 2, M, 3) 높이차까지 쓰므로 x, y, z
         for i in range(self.M):             # 오른손 드럼
             for j in range(self.M):         # 왼손 드럼
-                waist, cost = self._solve_waist(p[:, i], p[:, j])
+                waist, cost = self._solve_waist(p[:, 1, i], p[:, 0, j])
                 self.pair_waist[env_ids, i, j] = waist
                 self.pair_cost[env_ids, i, j] = cost
 
@@ -136,7 +136,7 @@ class AlignmentCommand:
     def update(
             self,
             joint_pos: torch.Tensor,
-            drum_pos: torch.Tensor,
+            hit_pos: torch.Tensor,
             arm_drum: torch.Tensor,
             arm_t: torch.Tensor,
             arm_valid: torch.Tensor,
@@ -144,7 +144,7 @@ class AlignmentCommand:
             waist_q: torch.Tensor,
     ) -> AlignmentTarget:
         # joint_pos:   (N, 9) 로봇 좌표계 관절각 (ctrl 관절 순서)
-        # drum_pos:    (N, M, 3)
+        # hit_pos:     (N, 2, M, 3) 손별 타격점 [왼손, 오른손]
         # arm_drum:    (N, 2) 플래너가 배정한 손별 다음 음표 드럼 [왼손, 오른손]
         # arm_t:       (N, 2) 손별 다음 음표까지 남은 시간 (0~1, 없으면 1)
         # arm_valid:   (N, 2) 손별 다음 음표 있음
@@ -163,8 +163,8 @@ class AlignmentCommand:
 
         # 3) 목표 허리: 이전 목표 허리가 새 쌍에서도 B 안(방향 가능 ∩ 두 손 다 d ≤ d_th)이면 유지
         #    B 밖이면 쌍 표, 표도 불가(교차 등)면 이전 목표 유지
-        pR = drum_pos[ar, self.target_r]                                            # (N, 3)
-        pL = drum_pos[ar, self.target_l]
+        pR = hit_pos[ar, 1, self.target_r]                                          # (N, 3)
+        pL = hit_pos[ar, 0, self.target_l]
         keep = self._reach_check(pR, pL, self.target_waist[:, None])[3].squeeze(1)  # (N,) 이전 목표 ∈ B
         ok = torch.isfinite(self.pair_cost[ar, self.target_r, self.target_l])
         table = torch.where(ok, self.pair_waist[ar, self.target_r, self.target_l], self.target_waist)
@@ -187,7 +187,7 @@ class AlignmentCommand:
 
         # 5) 어깨 yaw 기준 궤적: 끝점 θk* = 양자화된 실제 허리 q0 기준, 그 손 목표 드럼이 바뀌면 직전 θk_d 에서 다시 시작
         q_yaw = joint_pos[:, self.j_yaw]                                  # (N, 2) [오른, 왼]
-        yaw_end = q_yaw + self._yaw_errors(joint_pos, drum_pos, waist_q)            # (N, 2) θk* (관절 각도 근처로 표현)
+        yaw_end = q_yaw + self._yaw_errors(joint_pos, hit_pos, waist_q)             # (N, 2) θk* (관절 각도 근처로 표현)
         prev_ref_yaw = self.ref_yaw.clone()                                         # 직전 스텝 θk_d (속도 차분용)
         moved_yaw = torch.stack([self.target_r != prev_r, self.target_l != prev_l], dim=1) | self.yaw_new[:, None]   # (N, 2) 목표 드럼이 바뀐 손
         self.yaw_new[:] = False
@@ -200,13 +200,13 @@ class AlignmentCommand:
         self.ref_yaw_vel.copy_(self._wrap(self.ref_yaw - prev_ref_yaw) / self.step_dt)     # θ̇k_d = θk_d 스텝 차분
         return self.target()
 
-    def _yaw_errors(self, joint_pos: torch.Tensor, drum_pos: torch.Tensor, waist_ref: torch.Tensor) -> torch.Tensor:
+    def _yaw_errors(self, joint_pos: torch.Tensor, hit_pos: torch.Tensor, waist_ref: torch.Tensor) -> torch.Tensor:
         # 허리 각도 waist_ref 기준 목표 어깨 yaw - 현재 어깨 yaw [rad], -π ~ π -> (N, 2) [오른, 왼]
         ar = self.env_arange
         q1 = joint_pos[:, self.j_r]
         q2 = joint_pos[:, self.j_l]
-        pR = drum_pos[ar, self.target_r, :2]
-        pL = drum_pos[ar, self.target_l, :2]
+        pR = hit_pos[ar, 1, self.target_r, :2]
+        pL = hit_pos[ar, 0, self.target_l, :2]
         ref = waist_ref
         th1 = torch.atan2(pR[:, 1] - self.l * torch.sin(ref), pR[:, 0] - self.l * torch.cos(ref)) - ref
         th2 = torch.atan2(pL[:, 1] + self.l * torch.sin(ref), pL[:, 0] + self.l * torch.cos(ref)) - ref
